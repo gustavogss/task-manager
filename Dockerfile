@@ -16,7 +16,16 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 
 COPY requirements.txt .
-RUN pip install --upgrade pip \
+# A imagem base traz setuptools antigo embutido (70.3.0), com
+# CVE-2025-47273 (HIGH, corrigida em 78.1.1), CVE-2026-59890
+# (MEDIUM, corrigida em 83.0.0) e GHSA-xmj3-9gf7-h52w (LOW,
+# corrigida em 84.1.0), detectadas pelo Trivy. Atualizar as
+# ferramentas de build para as versoes mais recentes antes de
+# instalar as dependencias da aplicacao.
+RUN pip install --no-cache-dir --upgrade \
+      "pip==26.3.1" \
+      "setuptools==84.2.1" \
+      "wheel==0.48.0" \
     && pip install --no-cache-dir -r requirements.txt
 
 COPY todo_project ./todo_project
