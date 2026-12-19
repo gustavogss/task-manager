@@ -8,6 +8,112 @@ pasta `images/` e são referenciadas no `README.md`.
 > Branch padrão no GitHub: `main` (equivalente à `master` do estudo de caso).
 > Os workflows também aceitam `development`, `staging` e `master`.
 
+## Targets da pipeline (BUILD / DEVELOPMENT / HOMOLOGATION)
+
+A execução no GitHub Actions é organizada em três targets, com prefixo
+no nome de cada job e um job **Gate** por target consolidando o
+resultado. Produção é um quarto estágio protegido, fora dos três
+targets, e nunca recebe deploy automático sem aprovação.
+
+| Target | Jobs | Gate / progressão |
+|---|---|---|
+| `01 - BUILD` | Build Docker + validação de dependências, Qualidade (Ruff + cobertura + format), SonarQube*, revisão de código (reviewdog)*, testes unitários, SAST Bandit, SCA pip-audit, Gitleaks, dependency review* | `01 - BUILD · Gate`: falha/cancelamento de job obrigatório bloqueia DEVELOPMENT |
+| `02 - DEVELOPMENT` | Deploy efêmero via compose + healthcheck/logs, testes de integração, funcionais Selenium, testes de APIs HTTP (`tests/api`), regressão (suíte completa) | `02 - DEVELOPMENT · Gate`: só roda após BUILD aprovado; bloqueia HOMOLOGATION |
+| `03 - HOMOLOGATION` | Deploy controlado em `staging`†, DAST OWASP ZAP baseline (gate HIGH), auditoria de APIs/headers (`scripts/audit_http.py`), scan da imagem Docker com Trivy (gate HIGH/CRITICAL corrigíveis, action fixada por SHA), validação Prometheus/Grafana + `/metrics` | `03 - HOMOLOGATION · Gate`: só roda após DEVELOPMENT aprovado; bloqueia produção |
+| `04 - PRODUCTION` | Deploy GHCR + artefato, monitoramento | Somente push em `main`/`master`, após HOMOLOGATION e aprovação do environment `production` |
+
+\* SonarQube só roda com `SONAR_PROJECT_KEY` configurada; reviewdog e
+dependency review só em pull request. † Deploy controlado só em push
+em `main`/`staging` ou execução manual, com aprovação do environment
+`staging`; a auditoria de homologação (ZAP, headers, Trivy, métricas)
+roda em instância efêmera também em PR, sem exigir aprovação — por
+isso não há mais jobs "vazios" esperando merge para auditar.
+
+Artefatos por target usam os prefixos `01-build-*`, `02-development-*`,
+`03-homologation-*` e `04-production-*`, e o job final **Resumo
+consolidado da pipeline** publica a tabela de status dos targets no
+resumo da execução e como artefato `pipeline-summary`.
+
+### Dashboard responsivo com sidebar em todos os artefatos
+
+**Todos os artefatos** da pipeline contêm um dashboard HTML
+(`*-dashboard.html` ou `dashboard.html`) no mesmo estilo: **sidebar
+que abre e fecha** (botão hambúrguer com `aria-expanded`; no desktop
+recolhe deslocando o conteúdo, no celular vira gaveta com overlay),
+responsivo (celular e desktop, tabelas viram cartões no mobile),
+autocontido sem CDN, tema claro/escuro, cartões clicáveis de contagem
+por prioridade, busca, filtros por prioridade/ferramenta e **uma
+seção por ferramenta** na sidebar e no conteúdo, com contadores por
+prioridade e achados ordenados CRÍTICO > ALTO > MÉDIO > SEM
+SEVERIDADE > BAIXO > INFO.
+
+Isso vale também para artefatos que antes eram só log/texto/XML:
+evidências de build/development/homologação, cobertura, testes
+unitários/integração/funcionais/API/regressão, auditoria HTTP,
+métricas, deploy e monitoramento — o arquivo original (log, JSON,
+XML, SARIF) continua junto quando é necessário para gate, code
+scanning ou máquina, mas cada artefato sempre inclui o dashboard HTML.
+O artefato consolidado é o **`pipeline-dashboard`**
+(`dashboard.html` com todas as ferramentas da execução).
+
+### Relatórios HTML por prioridade
+
+Os relatórios de segurança são entregues em **HTML com os riscos
+ordenados por prioridade** (CRÍTICO > ALTO > MÉDIO > SEM SEVERIDADE >
+BAIXO), gerados por `scripts/security_report_html.py` (stdlib, sem
+dependências) a partir dos JSON/SARIF das ferramentas:
+
+| Artefato | Conteúdo |
+|---|---|
+| `01-build-bandit-report` | `bandit-report-prioridades.html` + HTML/JSON originais do Bandit |
+| `01-build-pip-audit-report` | `pip-audit-report-prioridades.html` + JSON do pip-audit |
+| `03-homologation-trivy-html` | `trivy-report-prioridades.html` (todas as prioridades) + JSON + evidência da imagem escaneada |
+| `03-homologation-trivy-sarif` | SARIF do gate HIGH/CRITICAL (inalterado) |
+| `03-homologation-zap-report` | Relatório HTML nativo do OWASP ZAP |
+| `01-build-coverage-report` | `ruff-report-prioridades.html` + `ruff.json` + cobertura |
+| `01-build-gitleaks-report` | `gitleaks-report-prioridades.html` + JSON |
+| `pipeline-dashboard` | `dashboard.html` responsivo por ferramenta/prioridade + `pipeline-summary.html/.md` |
+
+O build da imagem escaneada pelo Trivy é feito **sem cache**
+(`no-cache: true`, `pull: true`): com `cache-from: type=gha` o
+BuildKit pode reaproveitar camadas antigas e o scan reporta achados
+já corrigidos no Dockerfile (ex.: setuptools antigo do ensurepip).
+O artefato inclui `trivy-image-evidence.txt` provando o conteúdo da
+imagem efetivamente escaneada.
+
+Esse build de scan também usa **`provenance: false` e `sbom: false`**:
+o SBOM/provenance gerado pelo `docker/build-push-action` lista pacotes
+da imagem base — incluindo o setuptools 70.3.0 do ensurepip, já
+removido do filesystem final — e o Trivy lê esse SBOM
+(`AnalyzedBy: sbom`), reprovando por um pacote que não está instalado
+(a evidência `pip list` da imagem mostra só o pip). Desativar as
+attestations só na imagem efêmera de scan faz o Trivy avaliar o
+filesystem final. A imagem publicada no GHCR pelo job de deploy mantém
+provenance/SBOM, para rastreabilidade da cadeia de suprimento.
+
+Mesmo assim, o Trivy ainda lia o SBOM das camadas da imagem base
+(`AnalyzedBy: sbom` duas vezes — builder e runtime do multi-stage,
+run #26). Por isso o job `container-scan` exporta o filesystem final
+(`docker create` + `docker export`) e o importa como
+`task-manager:scan-final`, imagem de camada única sem histórico nem
+SBOM da base; o gate e os relatórios (JSON/HTML dashboard com
+sidebar/prioridades e SARIF) rodam sobre `scan-final`, ou seja, sobre
+exatamente o que vai rodar em produção. Achado HIGH/CRITICAL
+corrigível nesse filesystem continua reprovando a HOMOLOGATION.
+
+Quality gates objetivos: Bandit HIGH, vulnerabilidade conhecida no
+pip-audit, segredo detectado pelo Gitleaks, alerta HIGH do ZAP,
+HIGH/CRITICAL corrigível no Trivy, falha em teste obrigatório e
+quality gate do SonarQube (quando configurado) reprovam o target e
+impedem a progressão. A revisão automática (reviewdog) apenas comenta
+e bloqueia achado crítico dos scanners; ela não substitui scanner nem
+ignora quality gate reprovado.
+
+Environments necessários: `development` (sem aprovação), `staging` e
+`production` com **Required reviewers**. O environment antigo
+`review` não é mais usado.
+
+
 ## Mapeamento GitLab → GitHub Actions
 
 | Stage GitLab | Job GitLab | Equivalente no GitHub | Gatilho | Artefato |
@@ -27,9 +133,16 @@ pasta `images/` e são referenciadas no `README.md`.
 
 Extras que o GitHub oferece e foram incluídos sem remover nada do original:
 
-- **Qualidade**: job `quality` com Ruff (erros críticos bloqueiam) e cobertura.
+- **Qualidade**: job `quality` com Ruff (erros críticos bloqueiam) e cobertura,
+  e job `quality-sonar` com **SonarQube** (bugs, code smells, duplicação,
+  cobertura e quality gate). O job do Sonar só roda depois da configuração
+  descrita em "SonarQube (qualidade de código)" abaixo; sem ela, ele aparece
+  como *skipped* e não quebra a pipeline.
 - **CodeQL** (SAST adicional para Python): `.github/workflows/codeql.yml`.
 - **Secret scan**: Gitleaks no CI e no workflow semanal.
+- **Revisão de código**: job `code-review` com **reviewdog** comentando
+  inline no PR os achados do Ruff e do Bandit nas linhas adicionadas
+  (detalhes em "Revisão de código (reviewdog)" abaixo).
 - **Dependency review** em pull requests.
 - **Segurança semanal**: `.github/workflows/security.yml` (Bandit, Dependency-Check, Gitleaks e ZAP toda segunda-feira).
 - **Dependabot**: `.github/dependabot.yml` para pip, GitHub Actions e Docker, agrupado e com cooldown de 7 dias.
@@ -58,7 +171,7 @@ Extras que o GitHub oferece e foram incluídos sem remover nada do original:
 
 1. **Actions**: Settings → Actions → General → permitir workflows.
 2. **Environments** (equivalente ao `approval_job` manual):
-   Settings → Environments → criar `review`, `staging` e `production`;
+   Settings → Environments → criar `development`, `staging` e `production`;
    em `staging` e `production`, marcar **Required reviewers** e adicionar você.
    Sem isso, DAST e deploy rodam sem a pausa de aprovação.
 3. **Secrets** (Settings → Secrets and variables → Actions), todos opcionais
@@ -71,6 +184,86 @@ Extras que o GitHub oferece e foram incluídos sem remover nada do original:
    preencher `SECRET_KEY` e `GF_SECURITY_ADMIN_PASSWORD`, e rodar
    `docker compose pull && docker compose up -d`.
    Aplicação em `:5000`, Prometheus em `:9090`, Grafana em `:3000`.
+
+## SonarQube (qualidade de código)
+
+O job `quality-sonar` ("Qualidade (SonarQube)") roda a action oficial
+`SonarSource/sonarqube-scan-action`, importa a cobertura dos testes
+unitários + integração (`coverage.xml`) e em seguida confere o
+**quality gate** com `SonarSource/sonarqube-quality-gate-action`:
+se o gate falhar (por exemplo, cobertura do código novo abaixo do
+limite ou novos bugs/vulnerabilidades), o job fica vermelho.
+
+**Enquanto não configurar, nada quebra:** o job tem a condição
+`if: vars.SONAR_PROJECT_KEY != ''`. Sem essa variável, ele é pulado
+(*skipped*, neutro) e o restante da pipeline segue normal. A
+configuração do projeto fica em `sonar-project.properties` na raiz
+(fontes, testes, Python 3.13, relatório de cobertura e exclusões);
+a chave do projeto e a organização **não** ficam no arquivo — vêm
+das variáveis do repositório.
+
+### Opção A — SonarQube Cloud (recomendada, grátis p/ repo público)
+
+1. Acesse <https://sonarcloud.io>, entre com a conta do GitHub e
+   crie/importe a organização e o projeto `task-manager`
+   (plano gratuito para repositórios públicos).
+2. No projeto criado, anote a **Organization key** e a **Project key**
+   mostradas na tela de setup da análise via GitHub Actions.
+3. Gere o token: My Account → Security → Generate Token
+   (ou use o token mostrado no setup do projeto).
+4. No GitHub: repositório → **Settings → Secrets and variables →
+   Actions**:
+   - aba **Secrets** → New repository secret:
+     `SONAR_TOKEN` = token gerado;
+   - aba **Variables** → New repository variable:
+     `SONAR_PROJECT_KEY` = project key;
+     `SONAR_ORGANIZATION` = organization key.
+   - `SONAR_HOST_URL` **não** é necessária no Cloud (fica vazia).
+
+### Opção B — SonarQube Server (self-hosted)
+
+1. Suba o SonarQube Server acessível pela internet (o runner do
+   GitHub precisa alcançar a URL) e crie o projeto manualmente.
+2. Gere um token em My Account → Security.
+3. No GitHub (mesmo caminho acima):
+   - Secret: `SONAR_TOKEN` = token;
+   - Variables: `SONAR_PROJECT_KEY` = chave do projeto criado e
+     `SONAR_HOST_URL` = URL do servidor (ex.: `https://sonar.exemplo.com`);
+   - `SONAR_ORGANIZATION` não é usada no Server.
+
+Depois de salvar, o próximo push/PR já executa o job. Se o quality
+gate ficar vermelho na primeira análise por dívida antiga, ajuste o
+gate no Sonar (foco em código novo, padrão "Sonar way") em vez de
+remover o job.
+
+## Revisão de código (reviewdog)
+
+O job `code-review` ("Revisão de código (reviewdog)") faz a revisão
+automática de cada pull request: ele roda o **Ruff** (qualidade) e o
+**Bandit** (segurança) e usa o **reviewdog** (`reviewdog/action-setup`)
+para postar os achados como **comentários inline no diff do PR**, só
+nas linhas adicionadas (`-filter-mode=added`). Assim, dívida antiga
+não polui a revisão — só o código novo é comentado.
+
+Regras do gate:
+
+- Achados críticos do Ruff (`E9`, `F63`, `F7`, `F82` — erro de sintaxe,
+  nome indefinido etc.) e achados **HIGH** do Bandit viram severidade
+  `ERROR` e **bloqueiam** o job (`-fail-level=error`).
+- Os demais achados viram comentário de revisão (`WARNING`/`INFO`)
+  sem bloquear.
+- Sem achados nas linhas adicionadas, o job passa.
+- O job só roda em `pull_request` do próprio repositório (em PR de
+  fork o `GITHUB_TOKEN` é somente leitura e não consegue comentar);
+  em push para `main` ele é pulado e não afeta o deploy.
+- Permissões do job (mínimas): `contents: read`,
+  `pull-requests: write` (comentários inline) e `checks: write`.
+- Um resumo com a contagem de achados vai para o *job summary* da
+  execução, sem comentário extra no PR.
+
+Não precisa configurar nada: usa o `GITHUB_TOKEN` automático.
+Complementa o SonarQube (análise profunda + quality gate) com
+feedback imediato, linha a linha, dentro da revisão do PR.
 
 ## Review, DAST, deploy e monitoramento: GitLab x GitHub
 
@@ -107,3 +300,13 @@ alertas de tentativas de login, como no estudo de caso).
 - O script em `brute_force/` **não** faz parte da pipeline e não deve ser
   executado contra nenhum sistema sem autorização; o monitoramento detecta
   esse padrão de ataque pelas regras do Prometheus.
+- **Jobs pulados em cascata (corrigido):** jobs sem `if:` recebem
+  `success()` implícito, e o GitHub propaga o *skipped* de um job opcional
+  (ex.: SonarQube sem `SONAR_PROJECT_KEY`) para todos os jobs seguintes,
+  mesmo com o gate do target verde — foi o que pulou DEVELOPMENT e
+  HOMOLOGATION inteiros na primeira rodada em PR. Os jobs de
+  DEVELOPMENT, HOMOLOGATION e PRODUCTION agora usam condição explícita
+  `!cancelled() && needs.<gate>.result == 'success'`: em PR rodam
+  DEVELOPMENT e a auditoria de HOMOLOGATION (ZAP, headers, Trivy,
+  métricas) em instância efêmera; só o deploy controlado de homologação
+  e a produção ficam pulados em PR. Em push na `main`, todos rodam.
