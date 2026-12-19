@@ -363,11 +363,16 @@ jobs:
         run: |
           bandit -r todo_project -f html -o bandit-report.html || true
           bandit -r todo_project -f json -o bandit-output.json || true
+          python3 scripts/security_report_html.py \
+            --output bandit-report-prioridades.html \
+            --title "01 - BUILD - Bandit - riscos por prioridade" \
+            --bandit bandit-output.json
       - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: 01-build-bandit-report
           path: |
+            bandit-report-prioridades.html
             bandit-report.html
             bandit-output.json
           retention-days: 7
@@ -407,21 +412,32 @@ jobs:
           python -m pip install --upgrade pip
           pip install pip-audit
           pip-audit --version
-      - name: pip-audit no requirements.txt (gate)
+      - name: pip-audit no requirements.txt
         run: |
           set +e
           pip-audit -r requirements.txt --format json -o pip-audit-report.json
           STATUS=$?
           pip-audit -r requirements.txt || true
           echo "pip-audit exit code: $STATUS"
-          exit $STATUS
+          echo "$STATUS" > pip-audit-exit-code.txt
+          python3 scripts/security_report_html.py \
+            --output pip-audit-report-prioridades.html \
+            --title "01 - BUILD - pip-audit - riscos por prioridade" \
+            --pip-audit pip-audit-report.json
       - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: 01-build-pip-audit-report
-          path: pip-audit-report.json
+          path: |
+            pip-audit-report-prioridades.html
+            pip-audit-report.json
           if-no-files-found: ignore
           retention-days: 7
+      - name: Gate - falhar se houver vulnerabilidade conhecida
+        run: |
+          STATUS=$(cat pip-audit-exit-code.txt)
+          echo "pip-audit exit code: $STATUS"
+          exit "$STATUS"
 
   secret-scan:
     name: 01 - BUILD · Secret scan (Gitleaks)
@@ -879,16 +895,46 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: docker/setup-buildx-action@v3
-      - name: Build da imagem para scan
+      # Sem cache neste build: com cache-from type=gha o BuildKit pode
+      # reaproveitar camadas antigas da imagem (ex.: setuptools 70.3.0
+      # do ensurepip ja removido no Dockerfile) e o Trivy reporta um
+      # achado que nao existe mais no codigo atual. A imagem escaneada
+      # tem que ser construida do Dockerfile atual, do zero.
+      - name: Build da imagem para scan (sem cache)
         uses: docker/build-push-action@v6
         with:
           context: .
           load: true
           tags: task-manager:scan
-          cache-from: type=gha
+          no-cache: true
+          pull: true
+      - name: Evidencia - setuptools na imagem escaneada
+        run: |
+          docker run --rm --entrypoint sh task-manager:scan -c \
+            'find /usr/local -iname "*setuptools*" 2>/dev/null; pip list 2>/dev/null | grep -i -E "setuptools|wheel|pip" || true' \
+            | tee trivy-image-evidence.txt
       # Action fixada por SHA (v0.36.0): as tags do trivy-action foram
       # sequestradas em marco/2026 (GHSA-69fq-xp46-6x23); nunca usar tag
       # mutavel nem version latest. Gate: HIGH/CRITICAL com correcao.
+      # Relatorio completo (todas as prioridades) em JSON -> HTML.
+      # Nao bloqueia: quem bloqueia e o gate SARIF abaixo, inalterado.
+      - name: Trivy (relatorio JSON todas as prioridades)
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          version: v0.77.0
+          image-ref: task-manager:scan
+          format: json
+          output: trivy-results.json
+          severity: CRITICAL,HIGH,MEDIUM,LOW
+          ignore-unfixed: true
+          exit-code: "0"
+      - name: Gerar relatorio HTML do Trivy por prioridade
+        if: always()
+        run: |
+          python3 scripts/security_report_html.py \
+            --output trivy-report-prioridades.html \
+            --title "03 - HOMOLOGATION - Trivy - riscos por prioridade" \
+            --trivy trivy-results.json
       - name: Trivy (gate HIGH/CRITICAL corrigiveis)
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
@@ -899,6 +945,16 @@ jobs:
           severity: CRITICAL,HIGH
           ignore-unfixed: true
           exit-code: "1"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: 03-homologation-trivy-html
+          path: |
+            trivy-report-prioridades.html
+            trivy-results.json
+            trivy-image-evidence.txt
+          if-no-files-found: ignore
+          retention-days: 14
       - uses: actions/upload-artifact@v7
         if: always()
         with:
@@ -952,8 +1008,17 @@ jobs:
     if: always()
     needs: [build-gate, development-gate, homologation-gate, deploy, monitoring]
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 10
     steps:
+      - uses: actions/checkout@v7
+      - name: Baixar relatorios dos targets
+        if: always()
+        continue-on-error: true
+        uses: actions/download-artifact@v7
+        with:
+          pattern: "{01-build-bandit-report,01-build-pip-audit-report,03-homologation-trivy-html}"
+          path: reports
+          merge-multiple: true
       - name: Gerar resumo consolidado
         env:
           NEEDS_JSON: ${{ toJson(needs) }}
@@ -982,12 +1047,25 @@ jobs:
                     "03-homologation-* e 04-production-* nesta execucao."]
           report = "\n".join(lines) + "\n"
           open("pipeline-summary.md", "w").write(report)
+          open("needs.json", "w").write(json.dumps(needs))
           open(os.environ["GITHUB_STEP_SUMMARY"], "a").write(report)
           print(report)
           PY
+      - name: Gerar resumo consolidado HTML (targets + riscos por prioridade)
+        if: always()
+        run: |
+          python3 scripts/security_report_html.py \
+            --output pipeline-summary.html \
+            --title "Resumo consolidado DevSecOps - targets e riscos por prioridade" \
+            --targets-json needs.json \
+            --bandit reports/bandit-output.json \
+            --pip-audit reports/pip-audit-report.json \
+            --trivy reports/trivy-results.json
       - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: pipeline-summary
-          path: pipeline-summary.md
+          path: |
+            pipeline-summary.html
+            pipeline-summary.md
           retention-days: 30
