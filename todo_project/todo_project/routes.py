@@ -1,22 +1,16 @@
-from flask import render_template, url_for, flash, redirect, request
+from flask import flash, redirect, render_template, request, url_for
+from flask_login import current_user, login_required, login_user, logout_user
 
-from todo_project import app, db, bcrypt
-
-# Import the forms
+from todo_project import app, bcrypt, db
 from todo_project.forms import (
     LoginForm,
     RegistrationForm,
-    UpdateUserInfoForm,
-    UpdateUserPassword,
     TaskForm,
     UpdateTaskForm,
+    UpdateUserInfoForm,
+    UpdateUserPassword,
 )
-
-# Import the Models
-from todo_project.models import User, Task
-
-# Import
-from flask_login import login_required, current_user, login_user, logout_user
+from todo_project.models import Task, User
 
 
 @app.errorhandler(404)
@@ -52,7 +46,6 @@ def login():
         # Check if the user exists and the password is valid
         if user and bcrypt.check_password_hash(user.password, form.password.data):
             login_user(user)
-            task_form = TaskForm()
             flash("Login Successfull", "success")
             return redirect(url_for("all_tasks"))
         else:
@@ -162,7 +155,7 @@ def change_password():
             ).decode("utf-8")
             db.session.commit()
             flash("Password Changed Successfully", "success")
-            redirect(url_for("account"))
+            return redirect(url_for("account"))
         else:
             flash("Please Enter Correct Password", "danger")
 

@@ -1,0 +1,21 @@
+# Configuracao de qualidade usada pelo job "Qualidade (Ruff + cobertura)".
+# O passo bloqueante do CI roda: ruff check todo_project --select E9,F63,F7,F82
+# O relatorio completo usa esta configuracao.
+
+[tool.ruff]
+target-version = "py313"
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "F", "I"]
+ignore = ["E501"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["todo_project"]
+
+[tool.coverage.run]
+omit = ["*/tests/*"]
+
+[tool.coverage.report]
+show_missing = true
+skip_covered = false
