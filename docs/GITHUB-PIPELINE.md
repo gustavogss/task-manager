@@ -8,6 +8,45 @@ pasta `images/` e são referenciadas no `README.md`.
 > Branch padrão no GitHub: `main` (equivalente à `master` do estudo de caso).
 > Os workflows também aceitam `development`, `staging` e `master`.
 
+## Targets da pipeline (BUILD / DEVELOPMENT / HOMOLOGATION)
+
+A execução no GitHub Actions é organizada em três targets, com prefixo
+no nome de cada job e um job **Gate** por target consolidando o
+resultado. Produção é um quarto estágio protegido, fora dos três
+targets, e nunca recebe deploy automático sem aprovação.
+
+| Target | Jobs | Gate / progressão |
+|---|---|---|
+| `01 - BUILD` | Build Docker + validação de dependências, Qualidade (Ruff + cobertura + format), SonarQube*, revisão de código (reviewdog)*, testes unitários, SAST Bandit, SCA pip-audit, Gitleaks, dependency review* | `01 - BUILD · Gate`: falha/cancelamento de job obrigatório bloqueia DEVELOPMENT |
+| `02 - DEVELOPMENT` | Deploy efêmero via compose + healthcheck/logs, testes de integração, funcionais Selenium, testes de APIs HTTP (`tests/api`), regressão (suíte completa) | `02 - DEVELOPMENT · Gate`: só roda após BUILD aprovado; bloqueia HOMOLOGATION |
+| `03 - HOMOLOGATION` | Deploy controlado em `staging`†, DAST OWASP ZAP baseline (gate HIGH), auditoria de APIs/headers (`scripts/audit_http.py`), scan da imagem Docker com Trivy (gate HIGH/CRITICAL corrigíveis, action fixada por SHA), validação Prometheus/Grafana + `/metrics` | `03 - HOMOLOGATION · Gate`: só roda após DEVELOPMENT aprovado; bloqueia produção |
+| `04 - PRODUCTION` | Deploy GHCR + artefato, monitoramento | Somente push em `main`/`master`, após HOMOLOGATION e aprovação do environment `production` |
+
+\* SonarQube só roda com `SONAR_PROJECT_KEY` configurada; reviewdog e
+dependency review só em pull request. † Deploy controlado só em push
+em `main`/`staging` ou execução manual, com aprovação do environment
+`staging`; a auditoria de homologação (ZAP, headers, Trivy, métricas)
+roda em instância efêmera também em PR, sem exigir aprovação — por
+isso não há mais jobs "vazios" esperando merge para auditar.
+
+Artefatos por target usam os prefixos `01-build-*`, `02-development-*`,
+`03-homologation-*` e `04-production-*`, e o job final **Resumo
+consolidado da pipeline** publica a tabela de status dos targets no
+resumo da execução e como artefato `pipeline-summary`.
+
+Quality gates objetivos: Bandit HIGH, vulnerabilidade conhecida no
+pip-audit, segredo detectado pelo Gitleaks, alerta HIGH do ZAP,
+HIGH/CRITICAL corrigível no Trivy, falha em teste obrigatório e
+quality gate do SonarQube (quando configurado) reprovam o target e
+impedem a progressão. A revisão automática (reviewdog) apenas comenta
+e bloqueia achado crítico dos scanners; ela não substitui scanner nem
+ignora quality gate reprovado.
+
+Environments necessários: `development` (sem aprovação), `staging` e
+`production` com **Required reviewers**. O environment antigo
+`review` não é mais usado.
+
+
 ## Mapeamento GitLab → GitHub Actions
 
 | Stage GitLab | Job GitLab | Equivalente no GitHub | Gatilho | Artefato |
@@ -65,7 +104,7 @@ Extras que o GitHub oferece e foram incluídos sem remover nada do original:
 
 1. **Actions**: Settings → Actions → General → permitir workflows.
 2. **Environments** (equivalente ao `approval_job` manual):
-   Settings → Environments → criar `review`, `staging` e `production`;
+   Settings → Environments → criar `development`, `staging` e `production`;
    em `staging` e `production`, marcar **Required reviewers** e adicionar você.
    Sem isso, DAST e deploy rodam sem a pausa de aprovação.
 3. **Secrets** (Settings → Secrets and variables → Actions), todos opcionais
