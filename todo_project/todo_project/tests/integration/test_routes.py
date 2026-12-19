@@ -84,6 +84,12 @@ class TestPublicRoutes(RoutesTestCase):
             self.assertEqual(response.status_code, 302, path)
             self.assertIn("/login", response.headers["Location"])
 
+    def test_security_headers_present(self):
+        response = self.client.get("/")
+        self.assertIn("Strict-Transport-Security", response.headers)
+        self.assertEqual(response.headers["X-Content-Type-Options"], "nosniff")
+        self.assertEqual(response.headers["X-Frame-Options"], "DENY")
+
     def test_login_and_register_pages_render_forms(self):
         self.assertIn(b'name="username"', self.client.get("/login").data)
         register_page = self.client.get("/register")

@@ -31,9 +31,13 @@ bcrypt = Bcrypt(app)
 def security_headers(response):
     """Headers de seguranca HTTP (auditoria de homologacao).
 
-    HSTS fica a cargo do proxy/HTTPS do servidor real; aqui vao os
-    headers seguros tambem em HTTP local/CI.
+    HSTS e emitido sempre: navegadores ignoram o header em respostas
+    HTTP puro e passam a respeita-lo quando o acesso e via HTTPS
+    (proxy/servidor real), sem quebrar o ambiente local/CI.
     """
+    response.headers.setdefault(
+        "Strict-Transport-Security", "max-age=31536000; includeSubDomains"
+    )
     response.headers.setdefault("X-Content-Type-Options", "nosniff")
     response.headers.setdefault("X-Frame-Options", "DENY")
     response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
