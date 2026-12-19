@@ -34,6 +34,9 @@ Extras que o GitHub oferece e foram incluídos sem remover nada do original:
   como *skipped* e não quebra a pipeline.
 - **CodeQL** (SAST adicional para Python): `.github/workflows/codeql.yml`.
 - **Secret scan**: Gitleaks no CI e no workflow semanal.
+- **Revisão de código**: job `code-review` com **reviewdog** comentando
+  inline no PR os achados do Ruff e do Bandit nas linhas adicionadas
+  (detalhes em "Revisão de código (reviewdog)" abaixo).
 - **Dependency review** em pull requests.
 - **Segurança semanal**: `.github/workflows/security.yml` (Bandit, Dependency-Check, Gitleaks e ZAP toda segunda-feira).
 - **Dependabot**: `.github/dependabot.yml` para pip, GitHub Actions e Docker, agrupado e com cooldown de 7 dias.
@@ -126,6 +129,35 @@ Depois de salvar, o próximo push/PR já executa o job. Se o quality
 gate ficar vermelho na primeira análise por dívida antiga, ajuste o
 gate no Sonar (foco em código novo, padrão "Sonar way") em vez de
 remover o job.
+
+## Revisão de código (reviewdog)
+
+O job `code-review` ("Revisão de código (reviewdog)") faz a revisão
+automática de cada pull request: ele roda o **Ruff** (qualidade) e o
+**Bandit** (segurança) e usa o **reviewdog** (`reviewdog/action-setup`)
+para postar os achados como **comentários inline no diff do PR**, só
+nas linhas adicionadas (`-filter-mode=added`). Assim, dívida antiga
+não polui a revisão — só o código novo é comentado.
+
+Regras do gate:
+
+- Achados críticos do Ruff (`E9`, `F63`, `F7`, `F82` — erro de sintaxe,
+  nome indefinido etc.) e achados **HIGH** do Bandit viram severidade
+  `ERROR` e **bloqueiam** o job (`-fail-level=error`).
+- Os demais achados viram comentário de revisão (`WARNING`/`INFO`)
+  sem bloquear.
+- Sem achados nas linhas adicionadas, o job passa.
+- O job só roda em `pull_request` do próprio repositório (em PR de
+  fork o `GITHUB_TOKEN` é somente leitura e não consegue comentar);
+  em push para `main` ele é pulado e não afeta o deploy.
+- Permissões do job (mínimas): `contents: read`,
+  `pull-requests: write` (comentários inline) e `checks: write`.
+- Um resumo com a contagem de achados vai para o *job summary* da
+  execução, sem comentário extra no PR.
+
+Não precisa configurar nada: usa o `GITHUB_TOKEN` automático.
+Complementa o SonarQube (análise profunda + quality gate) com
+feedback imediato, linha a linha, dentro da revisão do PR.
 
 ## Review, DAST, deploy e monitoramento: GitLab x GitHub
 
