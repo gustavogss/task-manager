@@ -34,16 +34,27 @@ Artefatos por target usam os prefixos `01-build-*`, `02-development-*`,
 consolidado da pipeline** publica a tabela de status dos targets no
 resumo da execução e como artefato `pipeline-summary`.
 
-### Dashboard responsivo por ferramenta e prioridade
+### Dashboard responsivo com sidebar em todos os artefatos
 
-O artefato **`pipeline-dashboard`** traz `dashboard.html`: dashboard
+**Todos os artefatos** da pipeline contêm um dashboard HTML
+(`*-dashboard.html` ou `dashboard.html`) no mesmo estilo: **sidebar
+que abre e fecha** (botão hambúrguer com `aria-expanded`; no desktop
+recolhe deslocando o conteúdo, no celular vira gaveta com overlay),
 responsivo (celular e desktop, tabelas viram cartões no mobile),
-autocontido sem CDN, tema claro/escuro, com status dos targets,
-cartões clicáveis de contagem por prioridade, busca, filtros por
-prioridade/ferramenta e **uma seção por ferramenta** (Trivy, Bandit,
-pip-audit, OWASP ZAP, Gitleaks, Ruff/reviewdog, SonarQube e CodeQL
-quando houver dados), cada uma com achados ordenados por prioridade.
-Os relatórios individuais por ferramenta continuam nos artefatos abaixo.
+autocontido sem CDN, tema claro/escuro, cartões clicáveis de contagem
+por prioridade, busca, filtros por prioridade/ferramenta e **uma
+seção por ferramenta** na sidebar e no conteúdo, com contadores por
+prioridade e achados ordenados CRÍTICO > ALTO > MÉDIO > SEM
+SEVERIDADE > BAIXO > INFO.
+
+Isso vale também para artefatos que antes eram só log/texto/XML:
+evidências de build/development/homologação, cobertura, testes
+unitários/integração/funcionais/API/regressão, auditoria HTTP,
+métricas, deploy e monitoramento — o arquivo original (log, JSON,
+XML, SARIF) continua junto quando é necessário para gate, code
+scanning ou máquina, mas cada artefato sempre inclui o dashboard HTML.
+O artefato consolidado é o **`pipeline-dashboard`**
+(`dashboard.html` com todas as ferramentas da execução).
 
 ### Relatórios HTML por prioridade
 

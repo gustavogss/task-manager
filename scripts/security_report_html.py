@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Dashboard HTML responsivo de riscos, separado por ferramenta.
+"""Dashboard HTML responsivo com sidebar recolhivel, por ferramenta.
 
 Converte saidas JSON/SARIF de Trivy, Bandit, pip-audit, OWASP ZAP,
 Gitleaks, Ruff/reviewdog, SonarQube e CodeQL em um unico HTML
@@ -239,6 +239,38 @@ def parse_sonar(data):
         for i in issues or []]
 
 
+def parse_evidence(path, tool):
+    """Evidencia generica (log/texto/json/xml): vira secao do dashboard.
+
+    Linhas com ERROR/FAIL/CRITICAL/HIGH etc. viram riscos por
+    prioridade; o conteudo completo vai no detalhe (truncado).
+    """
+    try:
+        text = open(path, encoding="utf-8", errors="replace").read()
+    except Exception as exc:
+        return [finding(tool, "UNKNOWN", path, "Evidencia nao lida",
+                        path, "-", "-", str(exc))]
+    out = []
+    patterns = [("CRITICAL", r"\b(CRITICAL|CRITICO)\b"),
+                ("HIGH", r"\b(HIGH|ERROR|FAILED|FAILURE|Traceback)\b"),
+                ("MEDIUM", r"\b(MEDIUM|WARNING|WARN)\b"),
+                ("LOW", r"\b(LOW|INFO)\b")]
+    for line in text.splitlines():
+        for sev, pat in patterns:
+            if re.search(pat, line, re.I):
+                out.append(finding(tool, sev, os.path.basename(path),
+                                   line.strip()[:180], path,
+                                   "-", "-", line.strip()[:500]))
+                break
+        if len(out) >= 200:
+            break
+    if not out:
+        out.append(finding(tool, "INFO", os.path.basename(path),
+                           "Evidencia registrada sem riscos",
+                           path, "-", "-", text[:2000]))
+    return out
+
+
 PARSERS = {
     "trivy": lambda d: parse_sarif(d, "Trivy") if "runs" in d
     else parse_trivy_json(d),
@@ -324,9 +356,58 @@ tr{display:block;border-bottom:2px solid var(--border);padding:8px}
 td{display:block;border:0;padding:4px 6px}
 td::before{content:attr(data-label)": ";font-weight:700;color:var(--muted)}
 td:first-child{display:none}}
+/* Sidebar recolhivel (abre/fecha) */
+.layout{display:flex;min-height:100vh}
+aside.sidebar{width:290px;flex:0 0 290px;background:var(--head);
+color:var(--head-text);padding:18px 14px;position:sticky;top:0;
+height:100vh;overflow-y:auto;transition:margin .25s ease,transform .25s ease;
+z-index:40}
+body.sidebar-collapsed aside.sidebar{margin-left:-290px}
+aside.sidebar h2{font-size:1rem;margin:4px 6px 12px}
+aside.sidebar a{display:flex;justify-content:space-between;gap:8px;
+color:var(--head-text);text-decoration:none;padding:10px;border-radius:10px;
+font-size:.92rem;font-weight:600}
+aside.sidebar a:hover{background:rgba(148,163,184,.25)}
+aside.sidebar .counts{font-size:.75rem;opacity:.9;white-space:nowrap}
+main.content{flex:1;min-width:0}
+.topbar{position:sticky;top:0;z-index:30;display:flex;gap:12px;
+align-items:center;padding:12px 16px;background:var(--surface);
+border-bottom:1px solid var(--border)}
+#sidebar-toggle{font-size:1.25rem;line-height:1;padding:9px 13px;
+border:1px solid var(--border);border-radius:10px;background:var(--surface);
+color:var(--text);cursor:pointer}
+.overlay{display:none}
+@media(max-width:860px){
+ aside.sidebar{position:fixed;left:0;top:0;transform:translateX(-100%);
+ box-shadow:0 0 40px rgba(0,0,0,.45)}
+ body.sidebar-open aside.sidebar{transform:translateX(0)}
+ body.sidebar-collapsed aside.sidebar{margin-left:0}
+ .overlay{display:block;position:fixed;inset:0;background:rgba(2,6,23,.55);
+ z-index:35;opacity:0;pointer-events:none;transition:opacity .25s}
+ body.sidebar-open .overlay{opacity:1;pointer-events:auto}
+}
+
 """
 
 JS = """
+const toggle=document.getElementById('sidebar-toggle');
+function setSidebar(open){
+ document.body.classList.toggle('sidebar-open',open);
+ document.body.classList.toggle('sidebar-collapsed',!open);
+ toggle.setAttribute('aria-expanded',String(open));
+}
+toggle.addEventListener('click',()=>{
+ const open=document.body.classList.contains('sidebar-open')||
+  !document.body.classList.contains('sidebar-collapsed');
+ setSidebar(!open);
+});
+document.getElementById('overlay').addEventListener('click',()=>setSidebar(false));
+document.querySelectorAll('aside.sidebar a').forEach(a=>{
+ a.addEventListener('click',()=>{
+  if(innerWidth<=860)setSidebar(false);
+ });
+});
+if(innerWidth<=860)setSidebar(false);
 const q=document.getElementById('search'),fp=document.getElementById('f-priority'),
 ft=document.getElementById('f-tool');
 function apply(){
@@ -359,11 +440,16 @@ document.getElementById('theme').addEventListener('click',()=>{
   (!r.dataset.theme&&matchMedia('(prefers-color-scheme: dark)').matches);
  r.dataset.theme=dark?'light':'dark';
 });
+document.querySelectorAll('[data-filter-priority]').forEach(a=>{
+ a.addEventListener('click',e=>{e.preventDefault();
+  fp.value=fp.value===a.dataset.filterPriority?'':a.dataset.filterPriority;
+  apply();if(innerWidth<=860)setSidebar(false);});
+});
 apply();
 """
 
 
-def render(title, findings, targets, missing, tools_present):
+def render(title, findings, targets, missing, tools_present, artifact=""):
     findings = sorted(findings, key=lambda f: (
         SEVERITY_ORDER[f["severity"]], f["tool"], f["id"]))
     counts = Counter(f["severity"] for f in findings)
@@ -374,6 +460,10 @@ def render(title, findings, targets, missing, tools_present):
     # Secoes: ferramentas com dados + as solicitadas sem achados/arquivo
     sections_tools = [t for t in TOOL_META
                       if by_tool.get(t) or t in tools_present]
+    sections_tools += [t for t in by_tool
+                       if t not in sections_tools and by_tool.get(t)]
+    sections_tools += [t for t in tools_present
+                       if t not in sections_tools]
 
     cards = "".join(
         f'<div class="card" data-severity="{sev}" '
@@ -392,10 +482,18 @@ def render(title, findings, targets, missing, tools_present):
             f"{esc(result)}</span></div>"
             for label, result in targets) + "</div>"
 
-    nav = "".join(
-        f'<a href="#tool-{esc(t.lower().replace(" ", "-").replace("/", ""))}">'
-        f"{esc(t)} ({len(by_tool.get(t, []))})</a>"
-        for t in sections_tools)
+    def anchor_of(t):
+        return re.sub(r"[^a-z0-9]+", "-", t.lower()).strip("-")
+    nav = ""
+    for t in sections_tools:
+        tc = Counter(i["severity"] for i in by_tool.get(t, []))
+        counts_txt = " · ".join(
+            f"{SEVERITY_LABEL[sev]} {tc[sev]}"
+            for sev in sorted(tc, key=SEVERITY_ORDER.get)) or "sem riscos"
+        nav += (f'<a href="#tool-{esc(anchor_of(t))}">'
+                f"<span>{esc(t)}</span>"
+                f'<span class="counts">{len(by_tool.get(t, []))}<br>'
+                f"{esc(counts_txt)}</span></a>")
     tool_options = "".join(
         f'<option value="{esc(t)}">{esc(t)}</option>'
         for t in sections_tools)
@@ -413,7 +511,7 @@ def render(title, findings, targets, missing, tools_present):
             f'<span class="badge" style="background:{SEVERITY_COLOR[s]}">'
             f"{SEVERITY_LABEL[s]} {mini_counts[s]}</span>"
             for s in sorted(mini_counts, key=SEVERITY_ORDER.get))
-        anchor = tool.lower().replace(" ", "-").replace("/", "")
+        anchor = re.sub(r"[^a-z0-9]+", "-", tool.lower()).strip("-")
         if items:
             rows = []
             for idx, item in enumerate(items, 1):
@@ -475,6 +573,20 @@ def render(title, findings, targets, missing, tools_present):
 <style>{CSS}</style>
 </head>
 <body>
+<div class="layout">
+<aside class="sidebar" id="sidebar" aria-label="Ferramentas e prioridades">
+<h2>Ferramentas</h2>
+<nav class="side-tools">{nav}</nav>
+<h2 style="margin-top:20px">Prioridades</h2>
+<div class="side-tools">{''.join(f'<a href="#" data-filter-priority="{sev}"><span>{SEVERITY_LABEL[sev]}</span><span class="counts">{counts.get(sev,0)}</span></a>' for sev in sorted(SEVERITY_ORDER, key=SEVERITY_ORDER.get))}</div>
+</aside>
+<div class="overlay" id="overlay"></div>
+<main class="content">
+<div class="topbar">
+<button id="sidebar-toggle" type="button" aria-expanded="true"
+ aria-controls="sidebar" aria-label="Abrir ou fechar sidebar">&#9776;</button>
+<strong>{esc(title)}</strong>
+</div>
 <div class="wrap">
 <header class="top">
 <h1>{esc(title)}</h1>
@@ -497,6 +609,8 @@ Os gates da pipeline não são alterados por este dashboard.</p>
 {''.join(sections)}
 {missing_html}
 </div>
+</main>
+</div>
 <script>{JS}</script>
 </body>
 </html>
@@ -513,6 +627,11 @@ def main(argv=None):
                             dest=name.replace("-", "_"),
                             help=f"relatório {name} (repetível)")
     parser.add_argument("--targets-json", default="")
+    parser.add_argument("--artifact", default="",
+                        help="nome do artefato (exibido no dashboard)")
+    parser.add_argument("--evidence", action="append", default=[],
+                        help="evidencia generica no formato Ferramenta=caminho "
+                             "(log/texto/json/xml, repetivel)")
     args = parser.parse_args(argv)
 
     tool_names = {"trivy": "Trivy", "bandit": "Bandit",
@@ -531,6 +650,15 @@ def main(argv=None):
             except Exception as exc:
                 missing.append(f"{tool}: {path} (erro de leitura: {exc})")
 
+    for spec in args.evidence:
+        tool, _, path = spec.partition("=")
+        tool = tool.strip() or "Evidencias"
+        tools_present.add(tool)
+        if not path or not os.path.isfile(path):
+            missing.append(f"{tool}: {path}")
+            continue
+        findings.extend(parse_evidence(path, tool))
+
     targets = []
     if args.targets_json and os.path.isfile(args.targets_json):
         raw = load_json(args.targets_json)
@@ -547,7 +675,7 @@ def main(argv=None):
 
     with open(args.output, "w", encoding="utf-8") as fh:
         fh.write(render(args.title, findings, targets, missing,
-                        tools_present))
+                        tools_present, artifact=args.artifact))
     print(f"{args.output}: {len(findings)} risco(s) por prioridade, "
           f"{len(tools_present)} ferramenta(s)")
     return 0
