@@ -1,0 +1,5 @@
+# Regras do OWASP ZAP baseline.
+# Formato: <id>\t<acao>\t<descricao>
+# Acoes: IGNORE, WARN, FAIL. Nao ignore achados sem justificativa registrada.
+# Por padrao, nenhum alerta e ignorado: o relatorio mostra tudo e o gate
+# e avaliado na revisao do artefato zap-report.

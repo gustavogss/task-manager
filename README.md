@@ -196,3 +196,21 @@ done < "$USERNAMES"
 ![pipeline-full](https://github.com/gustavogss/task-manager/blob/main/images/pipeline-finished.png)
 
 <br />
+
+<hr>
+
+## Pipeline no GitHub Actions
+
+[![CI/CD DevSecOps](https://github.com/gustavogss/task-manager/actions/workflows/ci.yml/badge.svg)](https://github.com/gustavogss/task-manager/actions/workflows/ci.yml)
+[![Security](https://github.com/gustavogss/task-manager/actions/workflows/security.yml/badge.svg)](https://github.com/gustavogss/task-manager/actions/workflows/security.yml)
+[![CodeQL](https://github.com/gustavogss/task-manager/actions/workflows/codeql.yml/badge.svg)](https://github.com/gustavogss/task-manager/actions/workflows/codeql.yml)
+
+A pipeline DevSecOps deste estudo de caso, originalmente implementada no
+GitLab, também está implementada no **GitHub Actions**, com as mesmas etapas
+(build, testes unitários/de integração/funcionais, SAST com Bandit, SCA com
+OWASP Dependency-Check, review, aprovação manual via Environments, DAST com
+OWASP ZAP, deploy com imagem no GHCR e monitoramento com Prometheus/Grafana)
+e ferramentas atualizadas.
+
+Documentação completa, com o mapeamento GitLab → GitHub, secrets e
+configuração dos ambientes: [docs/GITHUB-PIPELINE.md](docs/GITHUB-PIPELINE.md).
