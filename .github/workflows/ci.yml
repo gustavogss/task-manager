@@ -1,7 +1,8 @@
 name: CI/CD DevSecOps
 
 # Equivalente no GitHub Actions da pipeline original do GitLab (.gitlab-ci.yml).
-# Stages originais: build -> tests -> sast -> review -> approval -> dast -> deploy -> monitoring
+# Targets: 01 BUILD -> 02 DEVELOPMENT -> 03 HOMOLOGATION -> 04 PRODUCTION (gate manual)
+# Stages originais GitLab: build -> tests -> sast -> review -> approval -> dast -> deploy -> monitoring
 # A branch padrao deste repositorio no GitHub e "main" (equivalente a "master" do estudo de caso);
 # development/staging/master tambem sao aceitas para manter o fluxo documentado no README.
 
@@ -26,11 +27,20 @@ env:
 jobs:
   # ---------------------------------------------------------------- build
   build:
-    name: Build (Docker)
+    name: 01 - BUILD · Build (Docker)
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
+      - uses: actions/setup-python@v6
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+      - name: Validar dependencias e sintaxe
+        run: |
+          python -m pip install --upgrade pip
+          pip install --dry-run -r requirements.txt
+          python -m compileall -q todo_project
       - uses: docker/setup-buildx-action@v3
       - name: Build da imagem
         uses: docker/build-push-action@v6
@@ -51,13 +61,29 @@ jobs:
           done
           docker logs task-manager-ci
           exit 1
+      - name: Evidencias do build
+        if: always()
+        run: |
+          docker image inspect task-manager:ci > build-image-inspect.json || true
+          docker logs task-manager-ci > build-container.log 2>&1 || true
+          echo "## 01 - BUILD" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Imagem Docker construida e smoke test executado." >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: 01-build-evidencias
+          path: |
+            build-image-inspect.json
+            build-container.log
+          if-no-files-found: ignore
+          retention-days: 7
       - name: Logs em caso de falha
         if: failure()
         run: docker logs task-manager-ci || true
 
   # ------------------------------------------------------------- qualidade
   quality:
-    name: Qualidade (Ruff + cobertura)
+    name: 01 - BUILD · Qualidade (Ruff + cobertura)
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -76,6 +102,10 @@ jobs:
         if: always()
         continue-on-error: true
         run: ruff check todo_project --output-format=github || true
+      - name: Ruff format (verificacao, nao bloqueante)
+        if: always()
+        continue-on-error: true
+        run: ruff format --check --diff todo_project > ruff-format.diff || true
       - name: Cobertura dos testes unitarios
         env:
           SECRET_KEY: ci-ephemeral-secret-key
@@ -86,8 +116,10 @@ jobs:
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: coverage-report
-          path: coverage.xml
+          name: 01-build-coverage-report
+          path: |
+            coverage.xml
+            ruff-format.diff
           if-no-files-found: ignore
           retention-days: 7
 
@@ -101,7 +133,7 @@ jobs:
   # SONAR_ORGANIZATION (SonarQube Cloud) ou SONAR_HOST_URL (Server
   # self-hosted). Passo a passo em docs/GITHUB-PIPELINE.md.
   quality-sonar:
-    name: Qualidade (SonarQube)
+    name: 01 - BUILD · Qualidade (SonarQube)
     if: vars.SONAR_PROJECT_KEY != ''
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -118,7 +150,7 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements.txt coverage
-      - name: Testes unitarios + integracao com cobertura (coverage.xml)
+      - name: 01 - BUILD · Testes unitarios + integracao com cobertura (coverage.xml)
         env:
           SECRET_KEY: ci-ephemeral-secret-key
         run: |
@@ -153,7 +185,7 @@ jobs:
   # So roda em pull_request do proprio repositorio (em fork o token e
   # somente leitura e nao consegue comentar); em push o job e pulado.
   code-review:
-    name: Revisao de codigo (reviewdog)
+    name: 01 - BUILD · Revisao de codigo (reviewdog)
     if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -248,7 +280,7 @@ jobs:
 
   # ---------------------------------------------------------------- testes
   test-unit:
-    name: Testes unitarios
+    name: 01 - BUILD · Testes unitarios
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -263,11 +295,13 @@ jobs:
       - name: unittest (unit)
         env:
           SECRET_KEY: ci-ephemeral-secret-key
-        run: python -m unittest discover -s todo_project/todo_project/tests/unit -v
+        run: |
+          set -o pipefail
+          python -m unittest discover -s todo_project/todo_project/tests/unit -v 2>&1 | tee unit-tests.log
 
   test-integration:
-    name: Testes de integracao
-    if: github.ref == 'refs/heads/staging' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master' || github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
+    name: 02 - DEVELOPMENT · Testes de integracao
+    needs: [build-gate]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -282,11 +316,13 @@ jobs:
       - name: unittest (integration)
         env:
           SECRET_KEY: ci-ephemeral-secret-key
-        run: python -m unittest discover -s todo_project/todo_project/tests/integration -v
+        run: |
+          set -o pipefail
+          python -m unittest discover -s todo_project/todo_project/tests/integration -v 2>&1 | tee integration-tests.log
 
   test-functional:
-    name: Testes funcionais (Selenium)
-    if: github.ref == 'refs/heads/staging' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master' || github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
+    name: 02 - DEVELOPMENT · Testes funcionais (Selenium)
+    needs: [build-gate]
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -306,11 +342,12 @@ jobs:
           HEADLESS: "true"
         run: |
           echo "::notice::Se a pasta de testes funcionais estiver vazia, o discover roda 0 testes. Adicione casos Selenium em todo_project/todo_project/tests/functional."
-          python -m unittest discover -s todo_project/todo_project/tests/functional -v
+          set -o pipefail
+          python -m unittest discover -s todo_project/todo_project/tests/functional -v 2>&1 | tee functional-tests.log
 
   # ------------------------------------------------------------------ SAST
   sast-bandit:
-    name: SAST (Bandit)
+    name: 01 - BUILD · SAST (Bandit)
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -327,7 +364,7 @@ jobs:
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: bandit-report
+          name: 01-build-bandit-report
           path: |
             bandit-report.html
             bandit-output.json
@@ -354,7 +391,7 @@ jobs:
   # O id do job e mantido (sca-dependency-check) para nao quebrar os
   # "needs:" de dast/deploy.
   sca-dependency-check:
-    name: SCA (pip-audit)
+    name: 01 - BUILD · SCA (pip-audit)
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -379,13 +416,13 @@ jobs:
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: pip-audit-report
+          name: 01-build-pip-audit-report
           path: pip-audit-report.json
           if-no-files-found: ignore
           retention-days: 7
 
   secret-scan:
-    name: Secret scan (Gitleaks)
+    name: 01 - BUILD · Secret scan (Gitleaks)
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -400,7 +437,7 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
   dependency-review:
-    name: Dependency review
+    name: 01 - BUILD · Dependency review
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -415,12 +452,11 @@ jobs:
 
   # ---------------------------------------------------------------- review
   review:
-    name: Review (compose efemero)
-    if: github.event_name == 'pull_request'
-    needs: [build, test-unit]
+    name: 02 - DEVELOPMENT · Deploy efemero (compose) + healthcheck
+    needs: [build-gate]
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    environment: review
+    environment: development
     steps:
       - uses: actions/checkout@v7
       - name: Subir stack de review
@@ -435,20 +471,35 @@ jobs:
           done
           docker compose -f docker-compose.review.yml logs
           exit 1
+      - name: Coletar logs e evidencias (development)
+        if: always()
+        run: |
+          docker compose -f docker-compose.review.yml logs > development-logs.txt 2>&1 || true
+          curl -sS http://localhost:5001/metrics > development-metrics.txt 2>&1 || true
+          echo "## 02 - DEVELOPMENT" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Deploy efemero via compose + healthcheck + /metrics." >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: 02-development-evidencias
+          path: |
+            development-logs.txt
+            development-metrics.txt
+          if-no-files-found: ignore
+          retention-days: 7
       - name: Derrubar stack de review
         if: always()
         run: docker compose -f docker-compose.review.yml down -v || true
 
   # ------------------------------------------------- approval + DAST (ZAP)
   dast:
-    name: DAST (OWASP ZAP baseline)
-    # Equivalente ao approval_job manual do GitLab: o environment "staging"
-    # deve ter Required reviewers em Settings > Environments.
-    if: github.ref == 'refs/heads/staging' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master' || github.event_name == 'workflow_dispatch'
-    needs: [build, test-unit, sast-bandit, sca-dependency-check, secret-scan]
+    name: 03 - HOMOLOGATION · DAST (OWASP ZAP baseline)
+    # Auditoria DAST contra instancia efemera: roda tambem em PR.
+    # O deploy controlado em homologacao (environment staging, com
+    # Required reviewers) e o job homologation-deploy, separado.
+    needs: [development-gate]
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    environment: staging
     permissions:
       contents: read
       issues: write
@@ -473,16 +524,36 @@ jobs:
           cmd_options: "-a"
           fail_action: false
           allow_issue_writing: false
-          artifact_name: zap-report
+          artifact_name: 03-homologation-zap-report
+      - name: Gate - falhar se houver alerta HIGH do ZAP
+        if: always()
+        run: |
+          python - <<'PY'
+          import glob, json, sys
+          high = []
+          for path in glob.glob("**/report_json.json", recursive=True) + glob.glob("report_json.json"):
+              try:
+                  data = json.load(open(path))
+              except Exception:
+                  continue
+              for site in data.get("site", []):
+                  for alert in site.get("alerts", []):
+                      if str(alert.get("riskcode")) == "3":
+                          high.append(alert.get("name") or alert.get("alert"))
+          print(f"Alertas HIGH do ZAP: {len(high)}")
+          for name in high:
+              print("-", name)
+          sys.exit(1 if high else 0)
+          PY
       - name: Derrubar aplicacao
         if: always()
         run: docker compose down -v || true
 
   # ---------------------------------------------------------------- deploy
   deploy:
-    name: Deploy (imagem GHCR + artefato)
+    name: 04 - PRODUCTION · Deploy (imagem GHCR + artefato)
     if: (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master') && github.event_name == 'push'
-    needs: [build, quality, test-unit, test-integration, test-functional, sast-bandit, sca-dependency-check, secret-scan, dast]
+    needs: [homologation-gate]
     runs-on: ubuntu-latest
     timeout-minutes: 25
     # Equivalente ao gate manual: environment "production" com Required reviewers.
@@ -517,7 +588,7 @@ jobs:
           echo "No servidor: defina SECRET_KEY e GF_SECURITY_ADMIN_PASSWORD no .env e rode docker compose pull && docker compose up -d" >> deploy-artifact/DEPLOY.txt
       - uses: actions/upload-artifact@v7
         with:
-          name: deploy-artifact
+          name: 04-production-deploy-artifact
           path: deploy-artifact/
           retention-days: 30
       # Deploy em servidor proprio (opcional): configure os secrets
@@ -527,7 +598,7 @@ jobs:
 
   # ------------------------------------------------------------ monitoring
   monitoring:
-    name: Monitoring (validacao Prometheus/Grafana)
+    name: 04 - PRODUCTION · Monitoring (Prometheus/Grafana)
     if: (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master') && github.event_name == 'push'
     needs: [deploy]
     runs-on: ubuntu-latest
@@ -545,9 +616,362 @@ jobs:
           docker run --rm -v "$PWD:/etc/prometheus" --entrypoint promtool prom/prometheus:v3.17.0 check rules /etc/prometheus/alert.rules.yml
       - uses: actions/upload-artifact@v7
         with:
-          name: monitoring-config
+          name: 04-production-monitoring-config
           path: |
             prometheus.yml
             alert.rules.yml
             docker-compose.yml
+          retention-days: 30
+
+  # ================================================================ GATES
+  # Gates por target: consolidam o resultado dos jobs do target e
+  # bloqueiam a progressao se algum job obrigatorio falhar. Jobs
+  # opcionais pulados (Sonar sem configuracao, reviewdog/dependency-
+  # review fora de PR, deploy controlado fora de main/staging) nao
+  # bloqueiam; falha ou cancelamento bloqueia.
+  build-gate:
+    name: 01 - BUILD · Gate
+    if: always()
+    needs: [build, quality, quality-sonar, code-review, test-unit, sast-bandit, sca-dependency-check, secret-scan, dependency-review]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Avaliar target BUILD
+        env:
+          NEEDS_JSON: ${{ toJson(needs) }}
+          MANDATORY: build,quality,test-unit,sast-bandit,sca-dependency-check,secret-scan
+        run: |
+          python3 - <<'PY'
+          import json, os, sys
+          needs = json.loads(os.environ["NEEDS_JSON"])
+          lines = ["## 01 - BUILD · Gate", "", "| Job | Resultado |", "|---|---|"]
+          failed = []
+          for job, data in needs.items():
+              result = data.get("result", "unknown")
+              lines.append(f"| {job} | {result} |")
+              mandatory = os.environ.get("MANDATORY", "").split(",")
+              if result in ("failure", "cancelled") or (job in mandatory and result != "success"):
+                  failed.append(job)
+          lines.append("")
+          lines.append("**BUILD aprovado**" if not failed else f"**BUILD reprovado:** {', '.join(failed)}")
+          open(os.environ["GITHUB_STEP_SUMMARY"], "a").write("\n".join(lines) + "\n")
+          sys.exit(1 if failed else 0)
+          PY
+
+  development-gate:
+    name: 02 - DEVELOPMENT · Gate
+    if: always()
+    needs: [review, test-integration, test-functional, test-api, test-regression]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Avaliar target DEVELOPMENT
+        env:
+          NEEDS_JSON: ${{ toJson(needs) }}
+          MANDATORY: review,test-integration,test-functional,test-api,test-regression
+        run: |
+          python3 - <<'PY'
+          import json, os, sys
+          needs = json.loads(os.environ["NEEDS_JSON"])
+          lines = ["## 02 - DEVELOPMENT · Gate", "", "| Job | Resultado |", "|---|---|"]
+          failed = []
+          for job, data in needs.items():
+              result = data.get("result", "unknown")
+              lines.append(f"| {job} | {result} |")
+              mandatory = os.environ.get("MANDATORY", "").split(",")
+              if result in ("failure", "cancelled") or (job in mandatory and result != "success"):
+                  failed.append(job)
+          lines.append("")
+          lines.append("**DEVELOPMENT aprovado**" if not failed else f"**DEVELOPMENT reprovado:** {', '.join(failed)}")
+          open(os.environ["GITHUB_STEP_SUMMARY"], "a").write("\n".join(lines) + "\n")
+          sys.exit(1 if failed else 0)
+          PY
+
+  homologation-gate:
+    name: 03 - HOMOLOGATION · Gate
+    if: always()
+    needs: [dast, homologation-deploy, api-security, container-scan, metrics-validation]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Avaliar target HOMOLOGATION
+        env:
+          NEEDS_JSON: ${{ toJson(needs) }}
+          MANDATORY: dast,api-security,container-scan,metrics-validation
+        run: |
+          python3 - <<'PY'
+          import json, os, sys
+          needs = json.loads(os.environ["NEEDS_JSON"])
+          lines = ["## 03 - HOMOLOGATION · Gate", "", "| Job | Resultado |", "|---|---|"]
+          failed = []
+          for job, data in needs.items():
+              result = data.get("result", "unknown")
+              lines.append(f"| {job} | {result} |")
+              mandatory = os.environ.get("MANDATORY", "").split(",")
+              if result in ("failure", "cancelled") or (job in mandatory and result != "success"):
+                  failed.append(job)
+          lines.append("")
+          lines.append("**HOMOLOGATION aprovado**" if not failed else f"**HOMOLOGATION reprovado:** {', '.join(failed)}")
+          open(os.environ["GITHUB_STEP_SUMMARY"], "a").write("\n".join(lines) + "\n")
+          sys.exit(1 if failed else 0)
+          PY
+
+  # ============================================ 02 DEVELOPMENT (novos)
+  test-api:
+    name: 02 - DEVELOPMENT · Testes de APIs (HTTP)
+    needs: [build-gate]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v6
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+      - run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+      - name: unittest (api)
+        env:
+          SECRET_KEY: ci-ephemeral-secret-key
+        run: |
+          set -o pipefail
+          python -m unittest discover -s todo_project/todo_project/tests/api -v 2>&1 | tee api-tests.log
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: 02-development-api-tests
+          path: api-tests.log
+          if-no-files-found: ignore
+          retention-days: 7
+
+  test-regression:
+    name: 02 - DEVELOPMENT · Testes de regressao (suite completa)
+    needs: [build-gate]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v6
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+      - run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+      - name: Suite completa (unit + integration + api)
+        env:
+          SECRET_KEY: ci-ephemeral-secret-key
+        run: |
+          set -o pipefail
+          {
+            python -m unittest discover -s todo_project/todo_project/tests/unit -v
+            python -m unittest discover -s todo_project/todo_project/tests/integration -v
+            python -m unittest discover -s todo_project/todo_project/tests/api -v
+          } 2>&1 | tee regression-tests.log
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: 02-development-regression-tests
+          path: regression-tests.log
+          if-no-files-found: ignore
+          retention-days: 7
+
+  # =========================================== 03 HOMOLOGATION (novos)
+  homologation-deploy:
+    name: 03 - HOMOLOGATION · Deploy controlado (staging)
+    # Deploy controlado: environment "staging" com Required reviewers
+    # (Settings > Environments). Em PR o job e pulado de proposito; a
+    # auditoria (DAST/headers/container/metricas) roda em instancia
+    # efemera tambem no PR, sem exigir aprovacao.
+    if: (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master' || github.ref == 'refs/heads/staging') && github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+    needs: [development-gate]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment: staging
+    steps:
+      - uses: actions/checkout@v7
+      - name: Subir stack de homologacao
+        env:
+          SECRET_KEY: ci-ephemeral-secret-key
+          GF_SECURITY_ADMIN_PASSWORD: ci-ephemeral-grafana-password
+        run: docker compose up -d --build web
+      - name: Healthcheck de homologacao
+        run: |
+          for i in $(seq 1 30); do
+            if curl -fsS http://localhost:5000/ >/dev/null; then echo "Homologacao OK"; exit 0; fi
+            sleep 2
+          done
+          docker compose logs
+          exit 1
+      - name: Coletar evidencias de homologacao
+        if: always()
+        run: |
+          docker compose logs > homologation-logs.txt 2>&1 || true
+          curl -sS http://localhost:5000/metrics > homologation-metrics.txt 2>&1 || true
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: 03-homologation-deploy-evidencias
+          path: |
+            homologation-logs.txt
+            homologation-metrics.txt
+          if-no-files-found: ignore
+          retention-days: 14
+      - name: Derrubar stack de homologacao
+        if: always()
+        run: docker compose down -v || true
+
+  api-security:
+    name: 03 - HOMOLOGATION · Auditoria de APIs e headers HTTP
+    needs: [development-gate]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - name: Subir aplicacao para auditoria
+        env:
+          SECRET_KEY: ci-ephemeral-secret-key
+          GF_SECURITY_ADMIN_PASSWORD: ci-ephemeral-grafana-password
+        run: |
+          docker compose up -d --build web
+          for i in $(seq 1 30); do
+            if curl -fsS http://localhost:5000/ >/dev/null; then echo "Aplicacao no ar"; break; fi
+            sleep 2
+          done
+          curl -fsS http://localhost:5000/ >/dev/null
+      - name: Auditoria de headers/configuracao (scripts/audit_http.py)
+        run: python3 scripts/audit_http.py http://localhost:5000 --output homologation-http-audit.json
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: 03-homologation-http-audit
+          path: homologation-http-audit.json
+          if-no-files-found: ignore
+          retention-days: 14
+      - name: Derrubar aplicacao
+        if: always()
+        run: docker compose down -v || true
+
+  container-scan:
+    name: 03 - HOMOLOGATION · Scan da imagem Docker (Trivy)
+    needs: [development-gate]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: docker/setup-buildx-action@v3
+      - name: Build da imagem para scan
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          load: true
+          tags: task-manager:scan
+          cache-from: type=gha
+      # Action fixada por SHA (v0.36.0): as tags do trivy-action foram
+      # sequestradas em marco/2026 (GHSA-69fq-xp46-6x23); nunca usar tag
+      # mutavel nem version latest. Gate: HIGH/CRITICAL com correcao.
+      - name: Trivy (gate HIGH/CRITICAL corrigiveis)
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          version: v0.77.0
+          image-ref: task-manager:scan
+          format: sarif
+          output: trivy-results.sarif
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true
+          exit-code: "1"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: 03-homologation-trivy-sarif
+          path: trivy-results.sarif
+          if-no-files-found: ignore
+          retention-days: 14
+
+  metrics-validation:
+    name: 03 - HOMOLOGATION · Metricas Prometheus/Grafana
+    needs: [development-gate]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - name: Validar compose e configuracao de monitoramento
+        env:
+          SECRET_KEY: ci-ephemeral-secret-key
+          GF_SECURITY_ADMIN_PASSWORD: ci-ephemeral-grafana-password
+        run: |
+          docker compose config --quiet
+          docker run --rm -v "$PWD:/etc/prometheus" --entrypoint promtool prom/prometheus:v3.17.0 check config /etc/prometheus/prometheus.yml
+          docker run --rm -v "$PWD:/etc/prometheus" --entrypoint promtool prom/prometheus:v3.17.0 check rules /etc/prometheus/alert.rules.yml
+      - name: Validar endpoint /metrics da aplicacao
+        env:
+          SECRET_KEY: ci-ephemeral-secret-key
+          GF_SECURITY_ADMIN_PASSWORD: ci-ephemeral-grafana-password
+        run: |
+          docker compose up -d --build web
+          for i in $(seq 1 30); do
+            if curl -fsS http://localhost:5000/metrics -o metrics.txt; then break; fi
+            sleep 2
+          done
+          grep -q "flask_http_request" metrics.txt || grep -q "_total" metrics.txt
+          echo "Metricas expostas em /metrics: OK"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: 03-homologation-metrics
+          path: metrics.txt
+          if-no-files-found: ignore
+          retention-days: 14
+      - name: Derrubar aplicacao
+        if: always()
+        run: docker compose down -v || true
+
+  # ==================================================== RESUMO CONSOLIDADO
+  pipeline-summary:
+    name: Resumo consolidado da pipeline
+    if: always()
+    needs: [build-gate, development-gate, homologation-gate, deploy, monitoring]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Gerar resumo consolidado
+        env:
+          NEEDS_JSON: ${{ toJson(needs) }}
+        run: |
+          python3 - <<'PY'
+          import json, os
+          needs = json.loads(os.environ["NEEDS_JSON"])
+          labels = {
+              "build-gate": "01 - BUILD",
+              "development-gate": "02 - DEVELOPMENT",
+              "homologation-gate": "03 - HOMOLOGATION",
+              "deploy": "04 - PRODUCTION · Deploy",
+              "monitoring": "04 - PRODUCTION · Monitoring",
+          }
+          lines = ["# Resumo consolidado da pipeline DevSecOps", "",
+                   "| Target | Resultado |", "|---|---|"]
+          for job, label in labels.items():
+              lines.append(f"| {label} | {needs.get(job, {}).get('result', 'unknown')} |")
+          lines += ["",
+                    "Skipped esperado: SonarQube sem SONAR_PROJECT_KEY; reviewdog e",
+                    "dependency-review fora de PR; deploy controlado de homologacao",
+                    "fora de main/staging; producao somente em push na main com",
+                    "aprovacao do environment production.",
+                    "",
+                    "Artefatos por target: prefixos 01-build-*, 02-development-*,",
+                    "03-homologation-* e 04-production-* nesta execucao."]
+          report = "\n".join(lines) + "\n"
+          open("pipeline-summary.md", "w").write(report)
+          open(os.environ["GITHUB_STEP_SUMMARY"], "a").write(report)
+          print(report)
+          PY
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: pipeline-summary
+          path: pipeline-summary.md
           retention-days: 30
