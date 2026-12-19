@@ -101,7 +101,13 @@ jobs:
       - name: Ruff (relatorio completo, nao bloqueante)
         if: always()
         continue-on-error: true
-        run: ruff check todo_project --output-format=github || true
+        run: |
+          ruff check todo_project --output-format=github || true
+          ruff check todo_project --output-format=json > ruff.json || true
+          python3 scripts/security_report_html.py \
+            --output ruff-report-prioridades.html \
+            --title "01 - BUILD - Ruff - riscos por prioridade" \
+            --ruff ruff.json || true
       - name: Ruff format (verificacao, nao bloqueante)
         if: always()
         continue-on-error: true
@@ -120,6 +126,8 @@ jobs:
           path: |
             coverage.xml
             ruff-format.diff
+            ruff.json
+            ruff-report-prioridades.html
           if-no-files-found: ignore
           retention-days: 7
 
@@ -450,6 +458,26 @@ jobs:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
+      - name: Gitleaks (relatorio JSON/HTML, nao bloqueante)
+        if: always()
+        continue-on-error: true
+        run: |
+          docker run --rm -v "$PWD:/repo" zricethezav/gitleaks:latest detect \
+            --source=/repo --report-format=json \
+            --report-path=/repo/gitleaks-report.json --exit-code=0 || true
+          python3 scripts/security_report_html.py \
+            --output gitleaks-report-prioridades.html \
+            --title "01 - BUILD - Gitleaks - riscos por prioridade" \
+            --gitleaks gitleaks-report.json || true
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: 01-build-gitleaks-report
+          path: |
+            gitleaks-report-prioridades.html
+            gitleaks-report.json
+          if-no-files-found: ignore
+          retention-days: 7
       - uses: gitleaks/gitleaks-action@v3
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -1016,7 +1044,7 @@ jobs:
         continue-on-error: true
         uses: actions/download-artifact@v7
         with:
-          pattern: "{01-build-bandit-report,01-build-pip-audit-report,03-homologation-trivy-html}"
+          pattern: "{01-build-bandit-report,01-build-pip-audit-report,01-build-coverage-report,01-build-gitleaks-report,03-homologation-trivy-html,03-homologation-zap-report}"
           path: reports
           merge-multiple: true
       - name: Gerar resumo consolidado
@@ -1051,21 +1079,29 @@ jobs:
           open(os.environ["GITHUB_STEP_SUMMARY"], "a").write(report)
           print(report)
           PY
-      - name: Gerar resumo consolidado HTML (targets + riscos por prioridade)
+      - name: Gerar dashboard responsivo por ferramenta e prioridade
         if: always()
         run: |
+          ZAP_JSON=$(find reports -name "report_json.json" | head -1)
           python3 scripts/security_report_html.py \
-            --output pipeline-summary.html \
-            --title "Resumo consolidado DevSecOps - targets e riscos por prioridade" \
+            --output dashboard.html \
+            --title "Dashboard DevSecOps - riscos por ferramenta e prioridade" \
             --targets-json needs.json \
+            --trivy reports/trivy-results.json \
             --bandit reports/bandit-output.json \
             --pip-audit reports/pip-audit-report.json \
-            --trivy reports/trivy-results.json
+            --zap "$ZAP_JSON" \
+            --gitleaks reports/gitleaks-report.json \
+            --ruff reports/ruff.json \
+            --sonar reports/sonar-issues.json \
+            --codeql reports/codeql.sarif
+          cp dashboard.html pipeline-summary.html
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: pipeline-summary
+          name: pipeline-dashboard
           path: |
+            dashboard.html
             pipeline-summary.html
             pipeline-summary.md
           retention-days: 30
