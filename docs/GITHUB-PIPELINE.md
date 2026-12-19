@@ -27,7 +27,11 @@ pasta `images/` e são referenciadas no `README.md`.
 
 Extras que o GitHub oferece e foram incluídos sem remover nada do original:
 
-- **Qualidade**: job `quality` com Ruff (erros críticos bloqueiam) e cobertura.
+- **Qualidade**: job `quality` com Ruff (erros críticos bloqueiam) e cobertura,
+  e job `quality-sonar` com **SonarQube** (bugs, code smells, duplicação,
+  cobertura e quality gate). O job do Sonar só roda depois da configuração
+  descrita em "SonarQube (qualidade de código)" abaixo; sem ela, ele aparece
+  como *skipped* e não quebra a pipeline.
 - **CodeQL** (SAST adicional para Python): `.github/workflows/codeql.yml`.
 - **Secret scan**: Gitleaks no CI e no workflow semanal.
 - **Dependency review** em pull requests.
@@ -71,6 +75,57 @@ Extras que o GitHub oferece e foram incluídos sem remover nada do original:
    preencher `SECRET_KEY` e `GF_SECURITY_ADMIN_PASSWORD`, e rodar
    `docker compose pull && docker compose up -d`.
    Aplicação em `:5000`, Prometheus em `:9090`, Grafana em `:3000`.
+
+## SonarQube (qualidade de código)
+
+O job `quality-sonar` ("Qualidade (SonarQube)") roda a action oficial
+`SonarSource/sonarqube-scan-action`, importa a cobertura dos testes
+unitários + integração (`coverage.xml`) e em seguida confere o
+**quality gate** com `SonarSource/sonarqube-quality-gate-action`:
+se o gate falhar (por exemplo, cobertura do código novo abaixo do
+limite ou novos bugs/vulnerabilidades), o job fica vermelho.
+
+**Enquanto não configurar, nada quebra:** o job tem a condição
+`if: vars.SONAR_PROJECT_KEY != ''`. Sem essa variável, ele é pulado
+(*skipped*, neutro) e o restante da pipeline segue normal. A
+configuração do projeto fica em `sonar-project.properties` na raiz
+(fontes, testes, Python 3.13, relatório de cobertura e exclusões);
+a chave do projeto e a organização **não** ficam no arquivo — vêm
+das variáveis do repositório.
+
+### Opção A — SonarQube Cloud (recomendada, grátis p/ repo público)
+
+1. Acesse <https://sonarcloud.io>, entre com a conta do GitHub e
+   crie/importe a organização e o projeto `task-manager`
+   (plano gratuito para repositórios públicos).
+2. No projeto criado, anote a **Organization key** e a **Project key**
+   mostradas na tela de setup da análise via GitHub Actions.
+3. Gere o token: My Account → Security → Generate Token
+   (ou use o token mostrado no setup do projeto).
+4. No GitHub: repositório → **Settings → Secrets and variables →
+   Actions**:
+   - aba **Secrets** → New repository secret:
+     `SONAR_TOKEN` = token gerado;
+   - aba **Variables** → New repository variable:
+     `SONAR_PROJECT_KEY` = project key;
+     `SONAR_ORGANIZATION` = organization key.
+   - `SONAR_HOST_URL` **não** é necessária no Cloud (fica vazia).
+
+### Opção B — SonarQube Server (self-hosted)
+
+1. Suba o SonarQube Server acessível pela internet (o runner do
+   GitHub precisa alcançar a URL) e crie o projeto manualmente.
+2. Gere um token em My Account → Security.
+3. No GitHub (mesmo caminho acima):
+   - Secret: `SONAR_TOKEN` = token;
+   - Variables: `SONAR_PROJECT_KEY` = chave do projeto criado e
+     `SONAR_HOST_URL` = URL do servidor (ex.: `https://sonar.exemplo.com`);
+   - `SONAR_ORGANIZATION` não é usada no Server.
+
+Depois de salvar, o próximo push/PR já executa o job. Se o quality
+gate ficar vermelho na primeira análise por dívida antiga, ajuste o
+gate no Sonar (foco em código novo, padrão "Sonar way") em vez de
+remover o job.
 
 ## Review, DAST, deploy e monitoramento: GitLab x GitHub
 
