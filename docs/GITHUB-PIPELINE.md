@@ -233,3 +233,13 @@ alertas de tentativas de login, como no estudo de caso).
 - O script em `brute_force/` **não** faz parte da pipeline e não deve ser
   executado contra nenhum sistema sem autorização; o monitoramento detecta
   esse padrão de ataque pelas regras do Prometheus.
+- **Jobs pulados em cascata (corrigido):** jobs sem `if:` recebem
+  `success()` implícito, e o GitHub propaga o *skipped* de um job opcional
+  (ex.: SonarQube sem `SONAR_PROJECT_KEY`) para todos os jobs seguintes,
+  mesmo com o gate do target verde — foi o que pulou DEVELOPMENT e
+  HOMOLOGATION inteiros na primeira rodada em PR. Os jobs de
+  DEVELOPMENT, HOMOLOGATION e PRODUCTION agora usam condição explícita
+  `!cancelled() && needs.<gate>.result == 'success'`: em PR rodam
+  DEVELOPMENT e a auditoria de HOMOLOGATION (ZAP, headers, Trivy,
+  métricas) em instância efêmera; só o deploy controlado de homologação
+  e a produção ficam pulados em PR. Em push na `main`, todos rodam.
