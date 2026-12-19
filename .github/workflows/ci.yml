@@ -143,6 +143,109 @@ jobs:
           SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
           SONAR_HOST_URL: ${{ vars.SONAR_HOST_URL }}
 
+
+  # ------------------------------------------------------- revisao de codigo
+  # Revisao automatica em pull requests com reviewdog: comentarios inline
+  # no diff a partir do Ruff (qualidade) e do Bandit (seguranca), apenas
+  # nas linhas adicionadas (filter-mode=added). Achados criticos do Ruff
+  # (E9,F63,F7,F82) e HIGH do Bandit viram severidade ERROR e bloqueiam
+  # (-fail-level=error); os demais viram comentario sem bloquear.
+  # So roda em pull_request do proprio repositorio (em fork o token e
+  # somente leitura e nao consegue comentar); em push o job e pulado.
+  code-review:
+    name: Revisao de codigo (reviewdog)
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      pull-requests: write
+      checks: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v6
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+      - name: Instalar Ruff e Bandit
+        run: pip install ruff "bandit[toml]"
+      - name: Instalar reviewdog
+        uses: reviewdog/action-setup@v1
+        with:
+          reviewdog_version: latest
+      - name: Gerar relatorios Ruff + Bandit (rdjson)
+        run: |
+          ruff check todo_project --output-format=json > ruff.json || true
+          bandit -r todo_project -f json -o bandit.json || true
+          python - <<'PY'
+          import json, os
+
+          def rel(path):
+              return os.path.relpath(path) if os.path.isabs(path) else path
+
+          # Ruff: codigos criticos = ERROR (bloqueia), demais = WARNING
+          critical = ("E9", "F63", "F7", "F82")
+          diagnostics = []
+          for item in json.load(open("ruff.json")):
+              code = item.get("code") or ""
+              loc = item.get("location") or {}
+              end = item.get("end_location") or loc
+              diagnostics.append({
+                  "message": item.get("message", ""),
+                  "location": {"path": rel(item.get("filename", "")), "range": {
+                      "start": {"line": loc.get("row", 1), "column": loc.get("column", 1)},
+                      "end": {"line": end.get("row", 1), "column": end.get("column", 1)}}},
+                  "severity": "ERROR" if code.startswith(critical) else "WARNING",
+                  "code": {"value": code, "url": item.get("url") or ""},
+              })
+          json.dump({"source": {"name": "Ruff", "url": "https://docs.astral.sh/ruff/"},
+                     "diagnostics": diagnostics}, open("ruff.rdjson", "w"))
+          print(f"Ruff: {len(diagnostics)} achado(s)")
+
+          # Bandit: HIGH = ERROR (bloqueia), MEDIUM = WARNING, LOW = INFO
+          severity = {"HIGH": "ERROR", "MEDIUM": "WARNING", "LOW": "INFO"}
+          diagnostics = []
+          for item in json.load(open("bandit.json")).get("results", []):
+              line = item.get("line_number", 1)
+              diagnostics.append({
+                  "message": item.get("issue_text", ""),
+                  "location": {"path": rel(item.get("filename", "")), "range": {
+                      "start": {"line": line, "column": (item.get("col_offset") or 0) + 1},
+                      "end": {"line": line, "column": (item.get("col_offset") or 0) + 1}}},
+                  "severity": severity.get(item.get("issue_severity"), "WARNING"),
+                  "code": {"value": item.get("test_id", ""), "url": item.get("more_info") or ""},
+              })
+          json.dump({"source": {"name": "Bandit", "url": "https://bandit.readthedocs.io/"},
+                     "diagnostics": diagnostics}, open("bandit.rdjson", "w"))
+          print(f"Bandit: {len(diagnostics)} achado(s)")
+          PY
+      - name: Revisao inline - Ruff
+        env:
+          REVIEWDOG_GITHUB_API_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          reviewdog -f=rdjson -name="Ruff" -reporter=github-pr-review \
+            -filter-mode=added -level=warning -fail-level=error < ruff.rdjson
+      - name: Revisao inline - Bandit (seguranca)
+        if: always()
+        env:
+          REVIEWDOG_GITHUB_API_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          reviewdog -f=rdjson -name="Bandit" -reporter=github-pr-review \
+            -filter-mode=added -level=warning -fail-level=error < bandit.rdjson
+      - name: Resumo da revisao
+        if: always()
+        run: |
+          {
+            echo "## Revisao de codigo (reviewdog)"
+            echo ""
+            echo "- Ruff: $(python -c "import json;print(len(json.load(open('ruff.rdjson'))['diagnostics']))") achado(s) no projeto"
+            echo "- Bandit: $(python -c "import json;print(len(json.load(open('bandit.rdjson'))['diagnostics']))") achado(s) no projeto"
+            echo "- Comentarios inline apenas nas linhas adicionadas neste PR."
+            echo "- Bloqueia somente severidade ERROR (Ruff critico E9/F63/F7/F82 e Bandit HIGH)."
+          } >> "$GITHUB_STEP_SUMMARY"
+
   # ---------------------------------------------------------------- testes
   test-unit:
     name: Testes unitarios
