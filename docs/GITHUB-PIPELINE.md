@@ -91,6 +91,16 @@ attestations só na imagem efêmera de scan faz o Trivy avaliar o
 filesystem final. A imagem publicada no GHCR pelo job de deploy mantém
 provenance/SBOM, para rastreabilidade da cadeia de suprimento.
 
+Mesmo assim, o Trivy ainda lia o SBOM das camadas da imagem base
+(`AnalyzedBy: sbom` duas vezes — builder e runtime do multi-stage,
+run #26). Por isso o job `container-scan` exporta o filesystem final
+(`docker create` + `docker export`) e o importa como
+`task-manager:scan-final`, imagem de camada única sem histórico nem
+SBOM da base; o gate e os relatórios (JSON/HTML dashboard com
+sidebar/prioridades e SARIF) rodam sobre `scan-final`, ou seja, sobre
+exatamente o que vai rodar em produção. Achado HIGH/CRITICAL
+corrigível nesse filesystem continua reprovando a HOMOLOGATION.
+
 Quality gates objetivos: Bandit HIGH, vulnerabilidade conhecida no
 pip-audit, segredo detectado pelo Gitleaks, alerta HIGH do ZAP,
 HIGH/CRITICAL corrigível no Trivy, falha em teste obrigatório e
