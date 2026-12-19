@@ -1,0 +1,390 @@
+name: CI/CD DevSecOps
+
+# Equivalente no GitHub Actions da pipeline original do GitLab (.gitlab-ci.yml).
+# Stages originais: build -> tests -> sast -> review -> approval -> dast -> deploy -> monitoring
+# A branch padrao deste repositorio no GitHub e "main" (equivalente a "master" do estudo de caso);
+# development/staging/master tambem sao aceitas para manter o fluxo documentado no README.
+
+on:
+  push:
+    branches: [main, master, development, staging]
+  pull_request:
+    branches: [main, master, staging]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  PYTHON_VERSION: "3.13"
+  IMAGE_NAME: ghcr.io/${{ github.repository }}
+
+jobs:
+  # ---------------------------------------------------------------- build
+  build:
+    name: Build (Docker)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: docker/setup-buildx-action@v3
+      - name: Build da imagem
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          load: true
+          tags: task-manager:ci
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      - name: Smoke test do container
+        env:
+          SECRET_KEY: ci-ephemeral-secret-key
+        run: |
+          docker run -d --name task-manager-ci -e SECRET_KEY="$SECRET_KEY" -p 5000:5000 task-manager:ci
+          for i in $(seq 1 30); do
+            if curl -fsS http://localhost:5000/ >/dev/null; then echo "Aplicacao respondeu"; exit 0; fi
+            sleep 2
+          done
+          docker logs task-manager-ci
+          exit 1
+      - name: Logs em caso de falha
+        if: failure()
+        run: docker logs task-manager-ci || true
+
+  # ------------------------------------------------------------- qualidade
+  quality:
+    name: Qualidade (Ruff + cobertura)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v6
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+      - name: Instalar dependencias
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt ruff coverage
+      - name: Ruff (erros criticos bloqueiam)
+        run: ruff check todo_project --select E9,F63,F7,F82
+      - name: Ruff (relatorio completo, nao bloqueante)
+        if: always()
+        continue-on-error: true
+        run: ruff check todo_project --output-format=github || true
+      - name: Cobertura dos testes unitarios
+        env:
+          SECRET_KEY: ci-ephemeral-secret-key
+        run: |
+          coverage run -m unittest discover -s todo_project/todo_project/tests/unit
+          coverage report --show-missing || true
+          coverage xml -o coverage.xml || true
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: coverage-report
+          path: coverage.xml
+          if-no-files-found: ignore
+          retention-days: 7
+
+  # ---------------------------------------------------------------- testes
+  test-unit:
+    name: Testes unitarios
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v6
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+      - run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+      - name: unittest (unit)
+        env:
+          SECRET_KEY: ci-ephemeral-secret-key
+        run: python -m unittest discover -s todo_project/todo_project/tests/unit -v
+
+  test-integration:
+    name: Testes de integracao
+    if: github.ref == 'refs/heads/staging' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master' || github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v6
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+      - run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+      - name: unittest (integration)
+        env:
+          SECRET_KEY: ci-ephemeral-secret-key
+        run: python -m unittest discover -s todo_project/todo_project/tests/integration -v
+
+  test-functional:
+    name: Testes funcionais (Selenium)
+    if: github.ref == 'refs/heads/staging' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master' || github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v6
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+      - name: Instalar dependencias (Selenium Manager baixa o navegador)
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt selenium
+      - name: unittest (functional)
+        env:
+          SECRET_KEY: ci-ephemeral-secret-key
+          BASE_URL: http://localhost:5000
+          HEADLESS: "true"
+        run: |
+          echo "::notice::Se a pasta de testes funcionais estiver vazia, o discover roda 0 testes. Adicione casos Selenium em todo_project/todo_project/tests/functional."
+          python -m unittest discover -s todo_project/todo_project/tests/functional -v
+
+  # ------------------------------------------------------------------ SAST
+  sast-bandit:
+    name: SAST (Bandit)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v6
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+      - run: pip install "bandit[toml]"
+      - name: Bandit (relatorios HTML + JSON)
+        run: |
+          bandit -r todo_project -f html -o bandit-report.html || true
+          bandit -r todo_project -f json -o bandit-output.json || true
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: bandit-report
+          path: |
+            bandit-report.html
+            bandit-output.json
+          retention-days: 7
+      - name: Gate - falhar se houver achado de severidade alta
+        run: |
+          python - <<'PY'
+          import json, sys
+          data = json.load(open("bandit-output.json"))
+          high = [r for r in data.get("results", []) if r.get("issue_severity") == "HIGH"]
+          print(f"Achados HIGH do Bandit: {len(high)}")
+          for r in high:
+              print(r.get("filename"), r.get("line_number"), r.get("test_id"), r.get("issue_text"))
+          sys.exit(1 if high else 0)
+          PY
+
+  # ------------------------------------------------------------------- SCA
+  sca-dependency-check:
+    name: SCA (OWASP Dependency-Check)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - name: Cache da base NVD
+        uses: actions/cache@v4
+        with:
+          path: dependency-check-data
+          key: dependency-check-${{ runner.os }}-${{ hashFiles('requirements.txt') }}
+          restore-keys: dependency-check-${{ runner.os }}-
+      - name: OWASP Dependency-Check
+        env:
+          NVD_API_KEY: ${{ secrets.NVD_API_KEY }}
+        run: |
+          mkdir -p report dependency-check-data
+          EXTRA=""
+          if [ -n "$NVD_API_KEY" ]; then EXTRA="--nvdApiKey $NVD_API_KEY"; fi
+          docker run --rm \
+            -v "$PWD:/src" -v "$PWD/report:/report" -v "$PWD/dependency-check-data:/usr/share/dependency-check/data" \
+            owasp/dependency-check:13.0.0 \
+            --project "task-manager" --scan /src --format HTML --format JSON --format SARIF \
+            --out /report --failOnCVSS 7 $EXTRA
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: dependency-check-report
+          path: report/
+          retention-days: 7
+
+  secret-scan:
+    name: Secret scan (Gitleaks)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: gitleaks/gitleaks-action@v3
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  dependency-review:
+    name: Dependency review
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/dependency-review-action@v5
+        with:
+          fail-on-severity: high
+
+  # ---------------------------------------------------------------- review
+  review:
+    name: Review (compose efemero)
+    if: github.event_name == 'pull_request'
+    needs: [build, test-unit]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment: review
+    steps:
+      - uses: actions/checkout@v7
+      - name: Subir stack de review
+        env:
+          SECRET_KEY: ci-ephemeral-secret-key
+        run: docker compose -f docker-compose.review.yml up -d --build
+      - name: Healthcheck do review
+        run: |
+          for i in $(seq 1 30); do
+            if curl -fsS http://localhost:5001/ >/dev/null; then echo "Review OK em http://localhost:5001 (runner efemero)"; exit 0; fi
+            sleep 2
+          done
+          docker compose -f docker-compose.review.yml logs
+          exit 1
+      - name: Derrubar stack de review
+        if: always()
+        run: docker compose -f docker-compose.review.yml down -v || true
+
+  # ------------------------------------------------- approval + DAST (ZAP)
+  dast:
+    name: DAST (OWASP ZAP baseline)
+    # Equivalente ao approval_job manual do GitLab: o environment "staging"
+    # deve ter Required reviewers em Settings > Environments.
+    if: github.ref == 'refs/heads/staging' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master' || github.event_name == 'workflow_dispatch'
+    needs: [build, test-unit, sast-bandit, sca-dependency-check, secret-scan]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: staging
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@v7
+      - name: Subir aplicacao para o DAST
+        env:
+          SECRET_KEY: ci-ephemeral-secret-key
+          GF_SECURITY_ADMIN_PASSWORD: ci-ephemeral-grafana-password
+        run: |
+          docker compose up -d --build web
+          for i in $(seq 1 30); do
+            if curl -fsS http://localhost:5000/ >/dev/null; then echo "Aplicacao no ar"; break; fi
+            sleep 2
+          done
+          curl -fsS http://localhost:5000/ >/dev/null
+      - name: OWASP ZAP baseline scan
+        uses: zaproxy/action-baseline@v0.15.0
+        with:
+          target: http://localhost:5000
+          rules_file_name: .zap/rules.tsv
+          cmd_options: "-a"
+          fail_action: false
+          allow_issue_writing: false
+          artifact_name: zap-report
+      - name: Derrubar aplicacao
+        if: always()
+        run: docker compose down -v || true
+
+  # ---------------------------------------------------------------- deploy
+  deploy:
+    name: Deploy (imagem GHCR + artefato)
+    if: (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master') && github.event_name == 'push'
+    needs: [build, quality, test-unit, test-integration, test-functional, sast-bandit, sca-dependency-check, secret-scan, dast]
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    # Equivalente ao gate manual: environment "production" com Required reviewers.
+    environment: production
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: docker/setup-buildx-action@v3
+      - name: Login no GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build e push da imagem
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: true
+          tags: |
+            ${{ env.IMAGE_NAME }}:latest
+            ${{ env.IMAGE_NAME }}:${{ github.sha }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      - name: Artefato de deploy (compose + monitoramento)
+        run: |
+          mkdir -p deploy-artifact
+          cp docker-compose.yml docker-compose.review.yml prometheus.yml alert.rules.yml .env.example deploy-artifact/
+          echo "Imagem: ${{ env.IMAGE_NAME }}:${{ github.sha }}" > deploy-artifact/DEPLOY.txt
+          echo "No servidor: defina SECRET_KEY e GF_SECURITY_ADMIN_PASSWORD no .env e rode docker compose pull && docker compose up -d" >> deploy-artifact/DEPLOY.txt
+      - uses: actions/upload-artifact@v7
+        with:
+          name: deploy-artifact
+          path: deploy-artifact/
+          retention-days: 30
+      # Deploy em servidor proprio (opcional): configure os secrets
+      # DEPLOY_HOST, DEPLOY_USER, DEPLOY_SSH_KEY e descomente o passo abaixo.
+      # - name: Deploy via SSH (opcional)
+      #   run: echo "Configure DEPLOY_HOST/DEPLOY_USER/DEPLOY_SSH_KEY para habilitar"
+
+  # ------------------------------------------------------------ monitoring
+  monitoring:
+    name: Monitoring (validacao Prometheus/Grafana)
+    if: (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master') && github.event_name == 'push'
+    needs: [deploy]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - name: Validar compose de monitoramento
+        env:
+          SECRET_KEY: ci-ephemeral-secret-key
+          GF_SECURITY_ADMIN_PASSWORD: ci-ephemeral-grafana-password
+        run: docker compose config --quiet
+      - name: Validar configuracao e regras do Prometheus
+        run: |
+          docker run --rm -v "$PWD:/etc/prometheus" --entrypoint promtool prom/prometheus:v3.17.0 check config /etc/prometheus/prometheus.yml
+          docker run --rm -v "$PWD:/etc/prometheus" --entrypoint promtool prom/prometheus:v3.17.0 check rules /etc/prometheus/alert.rules.yml
+      - uses: actions/upload-artifact@v7
+        with:
+          name: monitoring-config
+          path: |
+            prometheus.yml
+            alert.rules.yml
+            docker-compose.yml
+          retention-days: 30
