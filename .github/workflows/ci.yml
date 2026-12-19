@@ -68,11 +68,20 @@ jobs:
           docker logs task-manager-ci > build-container.log 2>&1 || true
           echo "## 01 - BUILD" >> "$GITHUB_STEP_SUMMARY"
           echo "- Imagem Docker construida e smoke test executado." >> "$GITHUB_STEP_SUMMARY"
+      - name: Dashboard HTML do artefato 01-build-evidencias (sidebar + prioridades)
+        if: always()
+        run: |
+          python3 scripts/security_report_html.py \
+            --output 01-build-evidencias-dashboard.html \
+            --artifact "01-build-evidencias" \
+            --title "01-build-evidencias - dashboard por ferramenta e prioridade" \
+            --evidence "Docker build=build-container.log" --evidence "Docker build=build-image-inspect.json" || true
       - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: 01-build-evidencias
           path: |
+            01-build-evidencias-dashboard.html
             build-image-inspect.json
             build-container.log
           if-no-files-found: ignore
@@ -119,11 +128,20 @@ jobs:
           coverage run -m unittest discover -s todo_project/todo_project/tests/unit
           coverage report --show-missing || true
           coverage xml -o coverage.xml || true
+      - name: Dashboard HTML do artefato 01-build-coverage-report (sidebar + prioridades)
+        if: always()
+        run: |
+          python3 scripts/security_report_html.py \
+            --output 01-build-coverage-dashboard.html \
+            --artifact "01-build-coverage-report" \
+            --title "01-build-coverage-report - dashboard por ferramenta e prioridade" \
+            --ruff ruff.json --evidence "Cobertura=coverage.xml" --evidence "Ruff format=ruff-format.diff" || true
       - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: 01-build-coverage-report
           path: |
+            01-build-coverage-dashboard.html
             coverage.xml
             ruff-format.diff
             ruff.json
@@ -192,6 +210,24 @@ jobs:
   # (-fail-level=error); os demais viram comentario sem bloquear.
   # So roda em pull_request do proprio repositorio (em fork o token e
   # somente leitura e nao consegue comentar); em push o job e pulado.
+      - name: Dashboard HTML do artefato 01-build-sonarqube-report (sidebar + prioridades)
+        if: always()
+        run: |
+          python3 scripts/security_report_html.py \
+            --output sonarqube-dashboard.html \
+            --artifact "01-build-sonarqube-report" \
+            --title "01-build-sonarqube-report - dashboard por ferramenta e prioridade" \
+            --evidence "SonarQube=coverage.xml" || true
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: 01-build-sonarqube-report
+          path: |
+            sonarqube-dashboard.html
+            coverage.xml
+          if-no-files-found: ignore
+          retention-days: 7
+
   code-review:
     name: 01 - BUILD · Revisao de codigo (reviewdog)
     if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
@@ -287,6 +323,25 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
   # ---------------------------------------------------------------- testes
+      - name: Dashboard HTML do artefato 01-build-code-review-report (sidebar + prioridades)
+        if: always()
+        run: |
+          python3 scripts/security_report_html.py \
+            --output code-review-dashboard.html \
+            --artifact "01-build-code-review-report" \
+            --title "01-build-code-review-report - dashboard por ferramenta e prioridade" \
+            --ruff ruff.json --bandit bandit.json || true
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: 01-build-code-review-report
+          path: |
+            code-review-dashboard.html
+            ruff.json
+            bandit.json
+          if-no-files-found: ignore
+          retention-days: 7
+
   test-unit:
     name: 01 - BUILD · Testes unitarios
     runs-on: ubuntu-latest
@@ -306,6 +361,24 @@ jobs:
         run: |
           set -o pipefail
           python -m unittest discover -s todo_project/todo_project/tests/unit -v 2>&1 | tee unit-tests.log
+      - name: Dashboard HTML do artefato 01-build-unit-tests (sidebar + prioridades)
+        if: always()
+        run: |
+          python3 scripts/security_report_html.py \
+            --output unit-tests-dashboard.html \
+            --artifact "01-build-unit-tests" \
+            --title "01-build-unit-tests - dashboard por ferramenta e prioridade" \
+            --evidence "Testes unitarios=unit-tests.log" || true
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: 01-build-unit-tests
+          path: |
+            unit-tests-dashboard.html
+            unit-tests.log
+          if-no-files-found: ignore
+          retention-days: 7
+
 
   test-integration:
     name: 02 - DEVELOPMENT · Testes de integracao
@@ -328,6 +401,24 @@ jobs:
         run: |
           set -o pipefail
           python -m unittest discover -s todo_project/todo_project/tests/integration -v 2>&1 | tee integration-tests.log
+      - name: Dashboard HTML do artefato 02-development-integration-tests (sidebar + prioridades)
+        if: always()
+        run: |
+          python3 scripts/security_report_html.py \
+            --output integration-tests-dashboard.html \
+            --artifact "02-development-integration-tests" \
+            --title "02-development-integration-tests - dashboard por ferramenta e prioridade" \
+            --evidence "Testes de integracao=integration-tests.log" || true
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: 02-development-integration-tests
+          path: |
+            integration-tests-dashboard.html
+            integration-tests.log
+          if-no-files-found: ignore
+          retention-days: 7
+
 
   test-functional:
     name: 02 - DEVELOPMENT · Testes funcionais (Selenium)
@@ -356,6 +447,24 @@ jobs:
           python -m unittest discover -s todo_project/todo_project/tests/functional -v 2>&1 | tee functional-tests.log
 
   # ------------------------------------------------------------------ SAST
+      - name: Dashboard HTML do artefato 02-development-functional-tests (sidebar + prioridades)
+        if: always()
+        run: |
+          python3 scripts/security_report_html.py \
+            --output functional-tests-dashboard.html \
+            --artifact "02-development-functional-tests" \
+            --title "02-development-functional-tests - dashboard por ferramenta e prioridade" \
+            --evidence "Testes funcionais Selenium=functional-tests.log" || true
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: 02-development-functional-tests
+          path: |
+            functional-tests-dashboard.html
+            functional-tests.log
+          if-no-files-found: ignore
+          retention-days: 7
+
   sast-bandit:
     name: 01 - BUILD · SAST (Bandit)
     runs-on: ubuntu-latest
@@ -375,11 +484,20 @@ jobs:
             --output bandit-report-prioridades.html \
             --title "01 - BUILD - Bandit - riscos por prioridade" \
             --bandit bandit-output.json
+      - name: Dashboard HTML do artefato 01-build-bandit-report (sidebar + prioridades)
+        if: always()
+        run: |
+          python3 scripts/security_report_html.py \
+            --output bandit-dashboard.html \
+            --artifact "01-build-bandit-report" \
+            --title "01-build-bandit-report - dashboard por ferramenta e prioridade" \
+            --bandit bandit-output.json || true
       - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: 01-build-bandit-report
           path: |
+            bandit-dashboard.html
             bandit-report-prioridades.html
             bandit-report.html
             bandit-output.json
@@ -432,11 +550,20 @@ jobs:
             --output pip-audit-report-prioridades.html \
             --title "01 - BUILD - pip-audit - riscos por prioridade" \
             --pip-audit pip-audit-report.json
+      - name: Dashboard HTML do artefato 01-build-pip-audit-report (sidebar + prioridades)
+        if: always()
+        run: |
+          python3 scripts/security_report_html.py \
+            --output pip-audit-dashboard.html \
+            --artifact "01-build-pip-audit-report" \
+            --title "01-build-pip-audit-report - dashboard por ferramenta e prioridade" \
+            --pip-audit pip-audit-report.json || true
       - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: 01-build-pip-audit-report
           path: |
+            pip-audit-dashboard.html
             pip-audit-report-prioridades.html
             pip-audit-report.json
           if-no-files-found: ignore
@@ -469,11 +596,20 @@ jobs:
             --output gitleaks-report-prioridades.html \
             --title "01 - BUILD - Gitleaks - riscos por prioridade" \
             --gitleaks gitleaks-report.json || true
+      - name: Dashboard HTML do artefato 01-build-gitleaks-report (sidebar + prioridades)
+        if: always()
+        run: |
+          python3 scripts/security_report_html.py \
+            --output gitleaks-dashboard.html \
+            --artifact "01-build-gitleaks-report" \
+            --title "01-build-gitleaks-report - dashboard por ferramenta e prioridade" \
+            --gitleaks gitleaks-report.json || true
       - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: 01-build-gitleaks-report
           path: |
+            gitleaks-dashboard.html
             gitleaks-report-prioridades.html
             gitleaks-report.json
           if-no-files-found: ignore
@@ -497,6 +633,25 @@ jobs:
           fail-on-severity: high
 
   # ---------------------------------------------------------------- review
+      - name: Dashboard HTML do artefato 01-build-dependency-review (sidebar + prioridades)
+        if: always()
+        run: |
+          echo "Dependency review executado: gate fail-on-severity=high (resultado no check do PR)." > dependency-review.txt
+          python3 scripts/security_report_html.py \
+            --output dependency-review-dashboard.html \
+            --artifact "01-build-dependency-review" \
+            --title "01-build-dependency-review - dashboard por ferramenta e prioridade" \
+            --evidence "Dependency review=dependency-review.txt" || true
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: 01-build-dependency-review
+          path: |
+            dependency-review-dashboard.html
+            dependency-review.txt
+          if-no-files-found: ignore
+          retention-days: 7
+
   review:
     name: 02 - DEVELOPMENT · Deploy efemero (compose) + healthcheck
     if: ${{ !cancelled() && needs.build-gate.result == 'success' }}
@@ -525,11 +680,20 @@ jobs:
           curl -sS http://localhost:5001/metrics > development-metrics.txt 2>&1 || true
           echo "## 02 - DEVELOPMENT" >> "$GITHUB_STEP_SUMMARY"
           echo "- Deploy efemero via compose + healthcheck + /metrics." >> "$GITHUB_STEP_SUMMARY"
+      - name: Dashboard HTML do artefato 02-development-evidencias (sidebar + prioridades)
+        if: always()
+        run: |
+          python3 scripts/security_report_html.py \
+            --output 02-development-dashboard.html \
+            --artifact "02-development-evidencias" \
+            --title "02-development-evidencias - dashboard por ferramenta e prioridade" \
+            --evidence "Deploy efemero=development-logs.txt" --evidence "Metricas=development-metrics.txt" || true
       - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: 02-development-evidencias
           path: |
+            02-development-dashboard.html
             development-logs.txt
             development-metrics.txt
           if-no-files-found: ignore
@@ -593,6 +757,24 @@ jobs:
               print("-", name)
           sys.exit(1 if high else 0)
           PY
+      - name: Dashboard HTML do artefato 03-homologation-zap-dashboard (sidebar + prioridades)
+        if: always()
+        run: |
+          ZAP_JSON=$(find . -name "report_json.json" | head -1)
+          python3 scripts/security_report_html.py \
+            --output zap-dashboard.html \
+            --artifact "03-homologation-zap-dashboard" \
+            --title "03-homologation-zap-dashboard - dashboard por ferramenta e prioridade" \
+            --zap "$ZAP_JSON" || true
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: 03-homologation-zap-dashboard
+          path: |
+            zap-dashboard.html
+            report_json.json
+          if-no-files-found: ignore
+          retention-days: 14
       - name: Derrubar aplicacao
         if: always()
         run: docker compose down -v || true
@@ -634,6 +816,14 @@ jobs:
           cp docker-compose.yml docker-compose.review.yml prometheus.yml alert.rules.yml .env.example deploy-artifact/
           echo "Imagem: ${{ env.IMAGE_NAME }}:${{ github.sha }}" > deploy-artifact/DEPLOY.txt
           echo "No servidor: defina SECRET_KEY e GF_SECURITY_ADMIN_PASSWORD no .env e rode docker compose pull && docker compose up -d" >> deploy-artifact/DEPLOY.txt
+      - name: Dashboard HTML do artefato 04-production-deploy-artifact (sidebar + prioridades)
+        if: always()
+        run: |
+          python3 scripts/security_report_html.py \
+            --output deploy-artifact/dashboard.html \
+            --artifact "04-production-deploy-artifact" \
+            --title "04-production-deploy-artifact - dashboard por ferramenta e prioridade" \
+            --evidence "Deploy=deploy-artifact/DEPLOY.txt" || true
       - uses: actions/upload-artifact@v7
         with:
           name: 04-production-deploy-artifact
@@ -662,10 +852,19 @@ jobs:
         run: |
           docker run --rm -v "$PWD:/etc/prometheus" --entrypoint promtool prom/prometheus:v3.17.0 check config /etc/prometheus/prometheus.yml
           docker run --rm -v "$PWD:/etc/prometheus" --entrypoint promtool prom/prometheus:v3.17.0 check rules /etc/prometheus/alert.rules.yml
+      - name: Dashboard HTML do artefato 04-production-monitoring-config (sidebar + prioridades)
+        if: always()
+        run: |
+          python3 scripts/security_report_html.py \
+            --output 04-production-monitoring-dashboard.html \
+            --artifact "04-production-monitoring-config" \
+            --title "04-production-monitoring-config - dashboard por ferramenta e prioridade" \
+            --evidence "Prometheus=prometheus.yml" --evidence "Grafana=docker-compose.yml" || true
       - uses: actions/upload-artifact@v7
         with:
           name: 04-production-monitoring-config
           path: |
+            04-production-monitoring-dashboard.html
             prometheus.yml
             alert.rules.yml
             docker-compose.yml
@@ -793,11 +992,21 @@ jobs:
         run: |
           set -o pipefail
           python -m unittest discover -s todo_project/todo_project/tests/api -v 2>&1 | tee api-tests.log
+      - name: Dashboard HTML do artefato 02-development-api-tests (sidebar + prioridades)
+        if: always()
+        run: |
+          python3 scripts/security_report_html.py \
+            --output api-tests-dashboard.html \
+            --artifact "02-development-api-tests" \
+            --title "02-development-api-tests - dashboard por ferramenta e prioridade" \
+            --evidence "Testes de API=api-tests.log" || true
       - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: 02-development-api-tests
-          path: api-tests.log
+          path: |
+            api-tests-dashboard.html
+            api-tests.log
           if-no-files-found: ignore
           retention-days: 7
 
@@ -826,11 +1035,21 @@ jobs:
             python -m unittest discover -s todo_project/todo_project/tests/integration -v
             python -m unittest discover -s todo_project/todo_project/tests/api -v
           } 2>&1 | tee regression-tests.log
+      - name: Dashboard HTML do artefato 02-development-regression-tests (sidebar + prioridades)
+        if: always()
+        run: |
+          python3 scripts/security_report_html.py \
+            --output regression-tests-dashboard.html \
+            --artifact "02-development-regression-tests" \
+            --title "02-development-regression-tests - dashboard por ferramenta e prioridade" \
+            --evidence "Testes de regressao=regression-tests.log" || true
       - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: 02-development-regression-tests
-          path: regression-tests.log
+          path: |
+            regression-tests-dashboard.html
+            regression-tests.log
           if-no-files-found: ignore
           retention-days: 7
 
@@ -866,11 +1085,20 @@ jobs:
         run: |
           docker compose logs > homologation-logs.txt 2>&1 || true
           curl -sS http://localhost:5000/metrics > homologation-metrics.txt 2>&1 || true
+      - name: Dashboard HTML do artefato 03-homologation-deploy-evidencias (sidebar + prioridades)
+        if: always()
+        run: |
+          python3 scripts/security_report_html.py \
+            --output 03-homologation-deploy-dashboard.html \
+            --artifact "03-homologation-deploy-evidencias" \
+            --title "03-homologation-deploy-evidencias - dashboard por ferramenta e prioridade" \
+            --evidence "Deploy homologacao=homologation-logs.txt" --evidence "Metricas=homologation-metrics.txt" || true
       - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: 03-homologation-deploy-evidencias
           path: |
+            03-homologation-deploy-dashboard.html
             homologation-logs.txt
             homologation-metrics.txt
           if-no-files-found: ignore
@@ -900,11 +1128,21 @@ jobs:
           curl -fsS http://localhost:5000/ >/dev/null
       - name: Auditoria de headers/configuracao (scripts/audit_http.py)
         run: python3 scripts/audit_http.py http://localhost:5000 --output homologation-http-audit.json
+      - name: Dashboard HTML do artefato 03-homologation-http-audit (sidebar + prioridades)
+        if: always()
+        run: |
+          python3 scripts/security_report_html.py \
+            --output http-audit-dashboard.html \
+            --artifact "03-homologation-http-audit" \
+            --title "03-homologation-http-audit - dashboard por ferramenta e prioridade" \
+            --evidence "Auditoria HTTP=homologation-http-audit.json" || true
       - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: 03-homologation-http-audit
-          path: homologation-http-audit.json
+          path: |
+            http-audit-dashboard.html
+            homologation-http-audit.json
           if-no-files-found: ignore
           retention-days: 14
       - name: Derrubar aplicacao
@@ -983,21 +1221,40 @@ jobs:
           severity: CRITICAL,HIGH
           ignore-unfixed: true
           exit-code: "1"
+      - name: Dashboard HTML do artefato 03-homologation-trivy-html (sidebar + prioridades)
+        if: always()
+        run: |
+          python3 scripts/security_report_html.py \
+            --output trivy-dashboard.html \
+            --artifact "03-homologation-trivy-html" \
+            --title "03-homologation-trivy-html - dashboard por ferramenta e prioridade" \
+            --trivy trivy-results.json --evidence "Evidencia da imagem=trivy-image-evidence.txt" || true
       - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: 03-homologation-trivy-html
           path: |
+            trivy-dashboard.html
             trivy-report-prioridades.html
             trivy-results.json
             trivy-image-evidence.txt
           if-no-files-found: ignore
           retention-days: 14
+      - name: Dashboard HTML do artefato 03-homologation-trivy-sarif (sidebar + prioridades)
+        if: always()
+        run: |
+          python3 scripts/security_report_html.py \
+            --output trivy-sarif-dashboard.html \
+            --artifact "03-homologation-trivy-sarif" \
+            --title "03-homologation-trivy-sarif - dashboard por ferramenta e prioridade" \
+            --trivy trivy-results.sarif || true
       - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: 03-homologation-trivy-sarif
-          path: trivy-results.sarif
+          path: |
+            trivy-sarif-dashboard.html
+            trivy-results.sarif
           if-no-files-found: ignore
           retention-days: 14
 
@@ -1029,11 +1286,21 @@ jobs:
           done
           grep -q "flask_http_request" metrics.txt || grep -q "_total" metrics.txt
           echo "Metricas expostas em /metrics: OK"
+      - name: Dashboard HTML do artefato 03-homologation-metrics (sidebar + prioridades)
+        if: always()
+        run: |
+          python3 scripts/security_report_html.py \
+            --output metrics-dashboard.html \
+            --artifact "03-homologation-metrics" \
+            --title "03-homologation-metrics - dashboard por ferramenta e prioridade" \
+            --evidence "Prometheus/Grafana=metrics.txt" || true
       - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: 03-homologation-metrics
-          path: metrics.txt
+          path: |
+            metrics-dashboard.html
+            metrics.txt
           if-no-files-found: ignore
           retention-days: 14
       - name: Derrubar aplicacao
