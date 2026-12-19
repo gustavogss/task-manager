@@ -190,35 +190,43 @@ jobs:
           PY
 
   # ------------------------------------------------------------------- SCA
+  # Gate rapido em todo push/PR: pip-audit (PyPA) consulta a PyPI Advisory
+  # Database/OSV sem baixar a base inteira do NVD, entao termina em ~1 min.
+  # O OWASP Dependency-Check (imagem atual, nao obsoleta) e lento porque
+  # sincroniza a base NVD a cada execucao sem cache/API key; ele continua
+  # como varredura profunda semanal/manual em security.yml, preservando a
+  # ferramenta documentada no README sem travar cada PR.
+  # O id do job e mantido (sca-dependency-check) para nao quebrar os
+  # "needs:" de dast/deploy.
   sca-dependency-check:
-    name: SCA (OWASP Dependency-Check)
+    name: SCA (pip-audit)
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
-      - name: Cache da base NVD
-        uses: actions/cache@v4
+      - uses: actions/setup-python@v6
         with:
-          path: dependency-check-data
-          key: dependency-check-${{ runner.os }}-${{ hashFiles('requirements.txt') }}
-          restore-keys: dependency-check-${{ runner.os }}-
-      - name: OWASP Dependency-Check
-        env:
-          NVD_API_KEY: ${{ secrets.NVD_API_KEY }}
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+      - name: Instalar pip-audit (versao mais recente)
         run: |
-          mkdir -p report dependency-check-data
-          EXTRA=""
-          if [ -n "$NVD_API_KEY" ]; then EXTRA="--nvdApiKey $NVD_API_KEY"; fi
-          docker run --rm \
-            -v "$PWD:/src" -v "$PWD/report:/report" -v "$PWD/dependency-check-data:/usr/share/dependency-check/data" \
-            owasp/dependency-check:13.0.0 \
-            --project "task-manager" --scan /src --format HTML --format JSON --format SARIF \
-            --out /report --failOnCVSS 7 $EXTRA
+          python -m pip install --upgrade pip
+          pip install pip-audit
+          pip-audit --version
+      - name: pip-audit no requirements.txt (gate)
+        run: |
+          set +e
+          pip-audit -r requirements.txt --format json -o pip-audit-report.json
+          STATUS=$?
+          pip-audit -r requirements.txt || true
+          echo "pip-audit exit code: $STATUS"
+          exit $STATUS
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: dependency-check-report
-          path: report/
+          name: pip-audit-report
+          path: pip-audit-report.json
+          if-no-files-found: ignore
           retention-days: 7
 
   secret-scan:

@@ -36,17 +36,27 @@ jobs:
             bandit-output.json
           retention-days: 30
 
+  # Varredura profunda semanal/manual. A imagem owasp/dependency-check:13.0.0
+  # e a atual (nao obsoleta); a lentidao vem da sincronizacao da base NVD.
+  # Por isso ela saiu do caminho de cada PR (la o gate e o pip-audit, em
+  # ci.yml) e fica aqui, com cache persistente da base NVD: a chave NAO
+  # depende do requirements.txt, entao o cache e reaproveitado entre semanas
+  # e so a atualizacao incremental do NVD e baixada. Cadastre o secret
+  # NVD_API_KEY para acelerar ainda mais (sem chave o NVD limita a taxa).
   sca-dependency-check:
     name: SCA (OWASP Dependency-Check)
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/cache@v4
+      - name: Cache da base NVD (persistente entre execucoes)
+        uses: actions/cache@v4
         with:
           path: dependency-check-data
-          key: dependency-check-${{ runner.os }}-${{ hashFiles('requirements.txt') }}
-          restore-keys: dependency-check-${{ runner.os }}-
+          key: dependency-check-nvd-v13-${{ runner.os }}
+          restore-keys: |
+            dependency-check-nvd-v13-
+            dependency-check-
       - name: OWASP Dependency-Check
         env:
           NVD_API_KEY: ${{ secrets.NVD_API_KEY }}
