@@ -34,6 +34,17 @@ Artefatos por target usam os prefixos `01-build-*`, `02-development-*`,
 consolidado da pipeline** publica a tabela de status dos targets no
 resumo da execução e como artefato `pipeline-summary`.
 
+### Dashboard responsivo por ferramenta e prioridade
+
+O artefato **`pipeline-dashboard`** traz `dashboard.html`: dashboard
+responsivo (celular e desktop, tabelas viram cartões no mobile),
+autocontido sem CDN, tema claro/escuro, com status dos targets,
+cartões clicáveis de contagem por prioridade, busca, filtros por
+prioridade/ferramenta e **uma seção por ferramenta** (Trivy, Bandit,
+pip-audit, OWASP ZAP, Gitleaks, Ruff/reviewdog, SonarQube e CodeQL
+quando houver dados), cada uma com achados ordenados por prioridade.
+Os relatórios individuais por ferramenta continuam nos artefatos abaixo.
+
 ### Relatórios HTML por prioridade
 
 Os relatórios de segurança são entregues em **HTML com os riscos
@@ -48,7 +59,9 @@ dependências) a partir dos JSON/SARIF das ferramentas:
 | `03-homologation-trivy-html` | `trivy-report-prioridades.html` (todas as prioridades) + JSON + evidência da imagem escaneada |
 | `03-homologation-trivy-sarif` | SARIF do gate HIGH/CRITICAL (inalterado) |
 | `03-homologation-zap-report` | Relatório HTML nativo do OWASP ZAP |
-| `pipeline-summary` | `pipeline-summary.html` com status dos targets e todos os riscos por prioridade + Markdown |
+| `01-build-coverage-report` | `ruff-report-prioridades.html` + `ruff.json` + cobertura |
+| `01-build-gitleaks-report` | `gitleaks-report-prioridades.html` + JSON |
+| `pipeline-dashboard` | `dashboard.html` responsivo por ferramenta/prioridade + `pipeline-summary.html/.md` |
 
 O build da imagem escaneada pelo Trivy é feito **sem cache**
 (`no-cache: true`, `pull: true`): com `cache-from: type=gha` o
