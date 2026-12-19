@@ -17,7 +17,7 @@ pasta `images/` e são referenciadas no `README.md`.
 | tests | `tests_integration_job` | job `test-integration` | staging/main/PR/manual | — |
 | tests | `tests_functional_job` (Selenium) | job `test-functional` (Selenium + Chromium headless) | staging/main/PR/manual | — |
 | sast | `bandit_job` (HTML+JSON, `|| true`) | job `sast-bandit` (HTML+JSON, **gate: falha se houver achado HIGH**) | push/PR | `bandit-report` (7 dias) |
-| sast | `dependency_check_job` (imagem antiga) | job `sca-dependency-check` (`owasp/dependency-check:13.0.0`, HTML+JSON+SARIF, `--failOnCVSS 7`, cache da base NVD) | push/PR | `dependency-check-report` (7 dias) |
+| sast | `dependency_check_job` (imagem antiga) | gate rápido no PR: job `sca-dependency-check` com **pip-audit** (PyPA, ~1 min, falha se houver vulnerabilidade conhecida); varredura profunda: **OWASP Dependency-Check** `owasp/dependency-check:13.0.0` (HTML+JSON+SARIF, `--failOnCVSS 7`, cache da base NVD) no workflow semanal `security.yml` | push/PR (pip-audit); semanal/manual (OWASP) | `pip-audit-report` (7 dias); `dependency-check-semanal` (30 dias) |
 | review | `review_deploy_job` (manual, compose review) | job `review` em PRs (compose review + healthcheck, environment `review`) | pull_request | — |
 | review | `stop_review_job` (manual) | automático: o runner do GitHub é efêmero e o stack é derrubado ao fim do job | pull_request | — |
 | approval | `approval_job` (manual) | **GitHub Environments** com *Required reviewers* (`staging` antes do DAST, `production` antes do deploy) | staging/main | — |
@@ -93,6 +93,17 @@ alertas de tentativas de login, como no estudo de caso).
 - O gate do Dependency-Check (`--failOnCVSS 7`) e o do Bandit (HIGH) podem
   deixar a pipeline vermelha até os achados serem tratados — é o comportamento
   desejado de um gate, diferente do `|| true` original.
+- **Por que o OWASP Dependency-Check saiu de cada PR:** a imagem
+  `owasp/dependency-check:13.0.0` **não está obsoleta** — é a versão atual.
+  A demora (14+ min nas primeiras execuções) vem da sincronização da base
+  inteira do NVD a cada rodada sem cache quente e sem `NVD_API_KEY`
+  (o NVD limita a taxa de download sem chave). Para não travar cada PR,
+  o gate de SCA em push/PR passou a ser o **pip-audit** (ferramenta oficial
+  da PyPA, consulta a PyPI Advisory Database/OSV e termina em cerca de
+  1 minuto), e o OWASP Dependency-Check continua como varredura profunda
+  semanal/manual em `security.yml`, com cache persistente da base NVD e
+  suporte ao secret `NVD_API_KEY`. Nenhuma ferramenta do README foi removida;
+  só mudou a frequência da mais pesada.
 - O script em `brute_force/` **não** faz parte da pipeline e não deve ser
   executado contra nenhum sistema sem autorização; o monitoramento detecta
   esse padrão de ataque pelas regras do Prometheus.
