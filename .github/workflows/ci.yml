@@ -1184,10 +1184,24 @@ jobs:
           pull: true
           provenance: false
           sbom: false
+      # Mesmo com provenance/sbom desativados, o Trivy ainda le o SBOM
+      # das camadas da imagem base (AnalyzedBy: sbom, 2x: builder e
+      # runtime do multi-stage) e reporta o setuptools 70.3.0 do
+      # ensurepip, ja removido do filesystem final (run #26). Para o
+      # scan refletir SOMENTE o filesystem final, exportamos esse
+      # filesystem e importamos como imagem de camada unica, sem
+      # historico nem SBOM da base. A imagem publicada (deploy/GHCR)
+      # nao muda e mantem provenance/SBOM.
+      - name: Exportar filesystem final para scan (sem SBOM/historico da base)
+        run: |
+          cid=$(docker create task-manager:scan)
+          docker export "$cid" | docker import - task-manager:scan-final
+          docker rm "$cid"
+          docker image inspect task-manager:scan-final --format '{{.Id}} {{.Os}}/{{.Architecture}}'
       - name: Evidencia - setuptools na imagem escaneada
         run: |
-          docker run --rm --entrypoint sh task-manager:scan -c \
-            'find /usr/local -iname "*setuptools*" 2>/dev/null; pip list 2>/dev/null | grep -i -E "setuptools|wheel|pip" || true' \
+          docker run --rm --entrypoint /bin/sh task-manager:scan-final -c \
+            'find /usr/local /opt/venv -iname "*setuptools*" 2>/dev/null; PATH=/opt/venv/bin:$PATH pip list 2>/dev/null | grep -i -E "setuptools|wheel|pip" || true' \
             | tee trivy-image-evidence.txt
       # Action fixada por SHA (v0.36.0): as tags do trivy-action foram
       # sequestradas em marco/2026 (GHSA-69fq-xp46-6x23); nunca usar tag
@@ -1198,7 +1212,7 @@ jobs:
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           version: v0.77.0
-          image-ref: task-manager:scan
+          image-ref: task-manager:scan-final
           format: json
           output: trivy-results.json
           severity: CRITICAL,HIGH,MEDIUM,LOW
@@ -1215,7 +1229,7 @@ jobs:
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           version: v0.77.0
-          image-ref: task-manager:scan
+          image-ref: task-manager:scan-final
           format: sarif
           output: trivy-results.sarif
           severity: CRITICAL,HIGH
