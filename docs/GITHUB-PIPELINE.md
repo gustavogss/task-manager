@@ -34,6 +34,29 @@ Artefatos por target usam os prefixos `01-build-*`, `02-development-*`,
 consolidado da pipeline** publica a tabela de status dos targets no
 resumo da execução e como artefato `pipeline-summary`.
 
+### Relatórios HTML por prioridade
+
+Os relatórios de segurança são entregues em **HTML com os riscos
+ordenados por prioridade** (CRÍTICO > ALTO > MÉDIO > SEM SEVERIDADE >
+BAIXO), gerados por `scripts/security_report_html.py` (stdlib, sem
+dependências) a partir dos JSON/SARIF das ferramentas:
+
+| Artefato | Conteúdo |
+|---|---|
+| `01-build-bandit-report` | `bandit-report-prioridades.html` + HTML/JSON originais do Bandit |
+| `01-build-pip-audit-report` | `pip-audit-report-prioridades.html` + JSON do pip-audit |
+| `03-homologation-trivy-html` | `trivy-report-prioridades.html` (todas as prioridades) + JSON + evidência da imagem escaneada |
+| `03-homologation-trivy-sarif` | SARIF do gate HIGH/CRITICAL (inalterado) |
+| `03-homologation-zap-report` | Relatório HTML nativo do OWASP ZAP |
+| `pipeline-summary` | `pipeline-summary.html` com status dos targets e todos os riscos por prioridade + Markdown |
+
+O build da imagem escaneada pelo Trivy é feito **sem cache**
+(`no-cache: true`, `pull: true`): com `cache-from: type=gha` o
+BuildKit pode reaproveitar camadas antigas e o scan reporta achados
+já corrigidos no Dockerfile (ex.: setuptools antigo do ensurepip).
+O artefato inclui `trivy-image-evidence.txt` provando o conteúdo da
+imagem efetivamente escaneada.
+
 Quality gates objetivos: Bandit HIGH, vulnerabilidade conhecida no
 pip-audit, segredo detectado pelo Gitleaks, alerta HIGH do ZAP,
 HIGH/CRITICAL corrigível no Trivy, falha em teste obrigatório e
