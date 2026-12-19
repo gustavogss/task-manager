@@ -1,0 +1,98 @@
+# Pipeline DevSecOps no GitHub Actions
+
+Este documento descreve a implementação, no GitHub Actions, da mesma pipeline
+que o estudo de caso original executava no GitLab (`.gitlab-ci.yml`), com as
+ferramentas e versões atualizadas. As capturas de tela de cada etapa estão na
+pasta `images/` e são referenciadas no `README.md`.
+
+> Branch padrão no GitHub: `main` (equivalente à `master` do estudo de caso).
+> Os workflows também aceitam `development`, `staging` e `master`.
+
+## Mapeamento GitLab → GitHub Actions
+
+| Stage GitLab | Job GitLab | Equivalente no GitHub | Gatilho | Artefato |
+|---|---|---|---|---|
+| build | `build_job` (docker:20.10 + dind) | job `build` em `.github/workflows/ci.yml` (Buildx + cache + smoke test do container) | push/PR | — |
+| tests | `tests_unit_job` (python:3.9-slim-buster) | job `test-unit` (Python 3.13) | push/PR | — |
+| tests | `tests_integration_job` | job `test-integration` | staging/main/PR/manual | — |
+| tests | `tests_functional_job` (Selenium) | job `test-functional` (Selenium + Chromium headless) | staging/main/PR/manual | — |
+| sast | `bandit_job` (HTML+JSON, `|| true`) | job `sast-bandit` (HTML+JSON, **gate: falha se houver achado HIGH**) | push/PR | `bandit-report` (7 dias) |
+| sast | `dependency_check_job` (imagem antiga) | job `sca-dependency-check` (`owasp/dependency-check:13.0.0`, HTML+JSON+SARIF, `--failOnCVSS 7`, cache da base NVD) | push/PR | `dependency-check-report` (7 dias) |
+| review | `review_deploy_job` (manual, compose review) | job `review` em PRs (compose review + healthcheck, environment `review`) | pull_request | — |
+| review | `stop_review_job` (manual) | automático: o runner do GitHub é efêmero e o stack é derrubado ao fim do job | pull_request | — |
+| approval | `approval_job` (manual) | **GitHub Environments** com *Required reviewers* (`staging` antes do DAST, `production` antes do deploy) | staging/main | — |
+| dast | `dast_job` (ZAP 2.14 baixado via Maven, IP de LAN fixo) | job `dast` (`zaproxy/action-baseline@v0.15.0` contra `http://localhost:5000`, regras em `.zap/rules.tsv`) | staging/main/manual | `zap-report` |
+| deploy | `deploy_job` (compose up, master) | job `deploy` (build + push GHCR `latest` + SHA, artefato de deploy, environment `production`) | push em main/master | `deploy-artifact` (30 dias) |
+| monitoring | `monitoring_job` (compose Prometheus/Grafana) | job `monitoring` (valida compose + `promtool check config/rules`, artefato de configuração) | push em main/master | `monitoring-config` (30 dias) |
+
+Extras que o GitHub oferece e foram incluídos sem remover nada do original:
+
+- **Qualidade**: job `quality` com Ruff (erros críticos bloqueiam) e cobertura.
+- **CodeQL** (SAST adicional para Python): `.github/workflows/codeql.yml`.
+- **Secret scan**: Gitleaks no CI e no workflow semanal.
+- **Dependency review** em pull requests.
+- **Segurança semanal**: `.github/workflows/security.yml` (Bandit, Dependency-Check, Gitleaks e ZAP toda segunda-feira).
+- **Dependabot**: `.github/dependabot.yml` para pip, GitHub Actions e Docker, agrupado e com cooldown de 7 dias.
+
+## O que foi modernizado (não copiado cegamente)
+
+- Python 3.9 (buster, sem suporte) → **Python 3.13 slim**; dependências do
+  `requirements.txt` atualizadas para as versões mais recentes
+  (Flask 3.1.3, Werkzeug 3.1.9, Flask-SQLAlchemy 3.1.1, Flask-WTF 1.3.0,
+  WTForms 3.3.2, Jinja2 3.1.6, coverage 7.18.0, python-dotenv 1.2.4,
+  prometheus-flask-exporter 0.23.2; Flask-Bcrypt 1.0.1 e Flask-Login 0.6.3
+  já eram as mais recentes).
+- `docker:20.10` / `docker/compose:1.29.2` → Buildx + Docker Compose v2 do runner.
+- ZAP 2.14 baixado manualmente → `zaproxy/action-baseline@v0.15.0` (ZAP stable atual).
+- IP de rede local fixo nos alvos de DAST/review → `localhost` no runner.
+- Senha do Grafana que estava escrita no `docker-compose.yml` →
+  `${GF_SECURITY_ADMIN_PASSWORD:?}` (obrigatória via `.env`/secret; nunca commitar).
+- Caminhos de volume do Prometheus apontando para o runner antigo do GitLab →
+  `/etc/prometheus/prometheus.yml` e `/etc/prometheus/alert.rules.yml`.
+- Imagens fixadas: `prom/prometheus:v3.17.0`, `grafana/grafana:13.4.0`,
+  `owasp/dependency-check:13.0.0`.
+- Dockerfile com usuário não-root, healthcheck e `.dockerignore`
+  (a pasta `brute_force/` não entra na imagem nem na pipeline).
+
+## Configuração única no GitHub
+
+1. **Actions**: Settings → Actions → General → permitir workflows.
+2. **Environments** (equivalente ao `approval_job` manual):
+   Settings → Environments → criar `review`, `staging` e `production`;
+   em `staging` e `production`, marcar **Required reviewers** e adicionar você.
+   Sem isso, DAST e deploy rodam sem a pausa de aprovação.
+3. **Secrets** (Settings → Secrets and variables → Actions), todos opcionais
+   exceto onde indicado:
+   - `NVD_API_KEY` (opcional, recomendado): acelera e estabiliza o Dependency-Check.
+   - `DEPLOY_HOST`, `DEPLOY_USER`, `DEPLOY_SSH_KEY` (opcionais): só se for
+     habilitar o passo de deploy via SSH comentado no job `deploy`.
+   - GHCR usa o `GITHUB_TOKEN` automático (permissão `packages: write` só no job de deploy).
+4. **No servidor** (deploy/monitoramento): copiar `.env.example` para `.env`,
+   preencher `SECRET_KEY` e `GF_SECURITY_ADMIN_PASSWORD`, e rodar
+   `docker compose pull && docker compose up -d`.
+   Aplicação em `:5000`, Prometheus em `:9090`, Grafana em `:3000`.
+
+## Review, DAST, deploy e monitoramento: GitLab x GitHub
+
+No GitLab self-hosted, review/deploy/monitoramento subiam em máquinas suas e
+continuavam no ar. Nos runners hospedados do GitHub, cada job é uma máquina
+temporária: o review e o DAST sobem a aplicação, testam e derrubam tudo no
+mesmo job — não existe URL pública persistente de review. O deploy publica a
+imagem no GHCR e gera o artefato com os arquivos de compose; subir no servidor
+é um passo seu (manual ou via SSH com os secrets acima). O monitoramento é
+validado na pipeline (`promtool`) e roda de verdade onde o compose de produção
+estiver no ar, com as regras de alerta de `alert.rules.yml` (incluindo os
+alertas de tentativas de login, como no estudo de caso).
+
+## Observações honestas
+
+- As pastas de testes (`unit`, `integration`, `functional`) hoje contêm apenas
+  `__init__.py`: o `unittest discover` roda **0 testes**. A pipeline está
+  pronta para os casos reais; adicione testes nessas pastas para os gates
+  terem efeito.
+- O gate do Dependency-Check (`--failOnCVSS 7`) e o do Bandit (HIGH) podem
+  deixar a pipeline vermelha até os achados serem tratados — é o comportamento
+  desejado de um gate, diferente do `|| true` original.
+- O script em `brute_force/` **não** faz parte da pipeline e não deve ser
+  executado contra nenhum sistema sem autorização; o monitoramento detecta
+  esse padrão de ataque pelas regras do Prometheus.
