@@ -928,6 +928,14 @@ jobs:
       # do ensurepip ja removido no Dockerfile) e o Trivy reporta um
       # achado que nao existe mais no codigo atual. A imagem escaneada
       # tem que ser construida do Dockerfile atual, do zero.
+      # provenance/sbom desativados SO nesta imagem efemera de scan:
+      # o SBOM/provenance gerado pelo build-push-action lista pacotes
+      # da imagem base (setuptools 70.3.0 do ensurepip, ja removido do
+      # filesystem final) e o Trivy le esse SBOM (AnalyzedBy: sbom),
+      # reprovando por pacote que nao esta instalado (evidencia:
+      # pip list so mostra pip). O scan tem que refletir o filesystem
+      # final da imagem. A imagem publicada no GHCR (job deploy)
+      # mantem provenance/SBOM para rastreabilidade da cadeia.
       - name: Build da imagem para scan (sem cache)
         uses: docker/build-push-action@v6
         with:
@@ -936,6 +944,8 @@ jobs:
           tags: task-manager:scan
           no-cache: true
           pull: true
+          provenance: false
+          sbom: false
       - name: Evidencia - setuptools na imagem escaneada
         run: |
           docker run --rm --entrypoint sh task-manager:scan -c \
