@@ -1,15 +1,9 @@
+from flask_login import current_user
 from flask_wtf import FlaskForm
-
-# Form Fields
-from wtforms import StringField, PasswordField, TextAreaField, SubmitField
-
-# Form Validators for Form fields
+from wtforms import PasswordField, StringField, SubmitField
 from wtforms.validators import DataRequired, EqualTo, Length, ValidationError
 
-# Import the User Database Model
 from todo_project.models import User
-
-from flask_login import current_user
 
 
 class RegistrationForm(FlaskForm):
