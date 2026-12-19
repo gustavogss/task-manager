@@ -70,6 +70,16 @@ já corrigidos no Dockerfile (ex.: setuptools antigo do ensurepip).
 O artefato inclui `trivy-image-evidence.txt` provando o conteúdo da
 imagem efetivamente escaneada.
 
+Esse build de scan também usa **`provenance: false` e `sbom: false`**:
+o SBOM/provenance gerado pelo `docker/build-push-action` lista pacotes
+da imagem base — incluindo o setuptools 70.3.0 do ensurepip, já
+removido do filesystem final — e o Trivy lê esse SBOM
+(`AnalyzedBy: sbom`), reprovando por um pacote que não está instalado
+(a evidência `pip list` da imagem mostra só o pip). Desativar as
+attestations só na imagem efêmera de scan faz o Trivy avaliar o
+filesystem final. A imagem publicada no GHCR pelo job de deploy mantém
+provenance/SBOM, para rastreabilidade da cadeia de suprimento.
+
 Quality gates objetivos: Bandit HIGH, vulnerabilidade conhecida no
 pip-audit, segredo detectado pelo Gitleaks, alerta HIGH do ZAP,
 HIGH/CRITICAL corrigível no Trivy, falha em teste obrigatório e
