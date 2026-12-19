@@ -22,11 +22,22 @@ COPY requirements.txt .
 # corrigida em 84.1.0), detectadas pelo Trivy. Atualizar as
 # ferramentas de build para as versoes mais recentes antes de
 # instalar as dependencias da aplicacao.
+#
+# Atualizar nao basta: o wheel antigo continua em
+# /usr/local/lib/python*/ensurepip/_bundled/setuptools-*.whl e o
+# Trivy o escaneia como pacote Python instalado, reportando a
+# 70.3.0 mesmo com a 84.2.1 no site-packages. A aplicacao Flask
+# nao usa setuptools/wheel em runtime (sem pkg_resources no
+# codigo), entao apos instalar as dependencias removemos ambos
+# do runtime e apagamos o wheel embutido do setuptools. O wheel
+# embutido do pip e mantido (ensurepip continua funcional).
 RUN pip install --no-cache-dir --upgrade \
       "pip==26.3.1" \
       "setuptools==84.2.1" \
       "wheel==0.48.0" \
-    && pip install --no-cache-dir -r requirements.txt
+    && pip install --no-cache-dir -r requirements.txt \
+    && pip uninstall -y setuptools wheel \
+    && rm -f /usr/local/lib/python*/ensurepip/_bundled/setuptools-*.whl
 
 COPY todo_project ./todo_project
 
