@@ -29,15 +29,21 @@ COPY requirements.txt .
 # 70.3.0 mesmo com a 84.2.1 no site-packages. A aplicacao Flask
 # nao usa setuptools/wheel em runtime (sem pkg_resources no
 # codigo), entao apos instalar as dependencias removemos ambos
-# do runtime e apagamos o wheel embutido do setuptools. O wheel
-# embutido do pip e mantido (ensurepip continua funcional).
+# do runtime e apagamos TODOS os wheels embutidos do ensurepip
+# (setuptools e pip antigos, em qualquer versao do Python: 70.3.0
+# no 3.15, 80.9.0 no 3.14). O pip instalado permanece funcional;
+# apenas o bootstrap ensurepip nao e necessario em runtime. O
+# build FALHA se restar qualquer arquivo setuptools na imagem.
 RUN pip install --no-cache-dir --upgrade \
       "pip==26.3.1" \
       "setuptools==84.2.1" \
       "wheel==0.48.0" \
     && pip install --no-cache-dir -r requirements.txt \
     && pip uninstall -y setuptools wheel \
-    && rm -f /usr/local/lib/python*/ensurepip/_bundled/setuptools-*.whl
+    && rm -f /usr/local/lib/python*/ensurepip/_bundled/*.whl \
+    && rm -rf /usr/local/lib/python*/site-packages/setuptools* \
+              /usr/local/lib/python*/site-packages/wheel* \
+    && test -z "$(find /usr/local -iname '*setuptools*' -print -quit)"
 
 COPY todo_project ./todo_project
 
@@ -51,3 +57,4 @@ HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
   CMD python -c "import urllib.request; urllib.request.urlopen('http://localhost:5000/', timeout=4)" || exit 1
 
 CMD ["flask", "run", "--host=0.0.0.0", "--port=5000"]
+
