@@ -19,7 +19,7 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-python@v6
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.13"
           cache: pip
@@ -50,7 +50,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - name: Cache da base NVD (persistente entre execucoes)
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: dependency-check-data
           key: dependency-check-nvd-v13-${{ runner.os }}
